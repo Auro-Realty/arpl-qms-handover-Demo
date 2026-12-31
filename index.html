@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURO REALTY — Pre-Delivery Handover Snag Inspection</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand">
+      <div class="brand-logo">AR</div>
+      <div>
+        <div class="brand-title">AURO REALTY — HANDOVER PORTAL</div>
+        <div class="brand-sub">Pre-Delivery Snag Inspection Checklist (Format: AR/QA/CL/03/77 | Rev: 00)</div>
+      </div>
+    </div>
+    <div class="role-switcher" id="role-switcher"></div>
+    <button class="btn-reset" id="btn-reset-demo" title="Reset all demo data to initial state">Reset Demo</button>
+  </header>
+
+  <main class="container no-print" id="main-app"></main>
+
+  <!-- Live Camera Capture Modal -->
+  <div class="modal-backdrop no-print" id="camera-modal">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title" id="camera-modal-title">Capture Live Photo</h3>
+        <button class="btn btn-outline btn-sm" id="camera-close-btn">✕</button>
+      </div>
+      <div id="camera-modal-desc" class="muted" style="margin-bottom: 10px;"></div>
+      <video id="camera-video" class="camera-feed" autoplay playsinline></video>
+      <div id="camera-error" class="alert alert-warn" style="display:none; margin-top:10px;"></div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; justify-content:flex-end;">
+        <button class="btn btn-outline" id="camera-sim-btn">Simulate Live Photo (Demo)</button>
+        <button class="btn btn-primary" id="camera-capture-btn">Capture From Camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GPS Geofence Modal -->
+  <div class="modal-backdrop no-print" id="gps-modal">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title">GPS Location &amp; Geofence Verification</h3>
+        <button class="btn btn-outline btn-sm" id="gps-close-btn">✕</button>
+      </div>
+      <div id="gps-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- QA Return Point Modal -->
+  <div class="modal-backdrop no-print" id="qa-return-modal">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Return Point to Site Representative</h3>
+        <button class="btn btn-outline btn-sm" id="qa-return-close-btn">✕</button>
+      </div>
+      <div id="qa-return-body"></div>
+    </div>
+  </div>
+
+  <!-- Photo Lightbox Modal -->
+  <div class="modal-backdrop no-print" id="photo-modal">
+    <div class="modal modal-lg">
+      <div class="card-header">
+        <h3 class="card-title" id="photo-modal-title">Captured Photo</h3>
+        <button class="btn btn-outline btn-sm" id="photo-close-btn">✕</button>
+      </div>
+      <img id="photo-modal-img" src="" alt="Inspection Photo" style="width:100%; border-radius:8px; max-height:70vh; object-fit:contain;" />
+    </div>
+  </div>
+
+  <!-- Print / PDF Dossier Container -->
+  <div id="print-report"></div>
+
+  <script src="checklist-data.js"></script>
+  <script src="app.js"></script>
+  <script src="pdf-generator.js"></script>
+  <script src="ui.js"></script>
+</body>
+</html>
