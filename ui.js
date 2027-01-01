@@ -1892,22 +1892,16 @@
   }
 
   function exportTradeWiseExcel(insp, tradeFilter) {
+    if (!window.HandoverXlsxGenerator || typeof window.HandoverXlsxGenerator.buildWorkbookBlob !== "function") {
+      alert("XLSX generator module not loaded. Please reload the page.");
+      return;
+    }
     const unitChecklist = getFlatChecklist(insp);
     const tots = Store.computeOverallTats(insp, unitChecklist);
     const rows = [];
     const revLogRows = [];
     let closedCount = 0;
     let openCount = 0;
-
-    function xmlCell(val, styleId = "", forceType = null) {
-      const s = styleId ? ` ss:StyleID="${styleId}"` : "";
-      const isNum = forceType === "Number" || (forceType === null && typeof val === "number" && !isNaN(val));
-      const t = isNum ? "Number" : "String";
-      return `<Cell${s}><Data ss:Type="${t}">${xmlEsc(String(val ?? ""))}</Data></Cell>`;
-    }
-    function xmlRow(cells, styleId = "") {
-      return `<Row>${cells.map((c) => (c && typeof c === "object" && "v" in c ? xmlCell(c.v, styleId, c.t) : xmlCell(c, styleId))).join("")}</Row>`;
-    }
 
     ["civil", "mep"].forEach((track) => {
       const trackLabel = track === "civil" ? "CIVIL_QC" : "MEP_QC";
@@ -2000,34 +1994,33 @@
     const snagHeader = ["Location", "Parameter / Category", "Defect Description", "Issued By", "Issue Date (R0)", "Anomaly Photo", "Rectification Photo", "Revision Count", "Closure Date", "Turnaround Time (TAT)"];
     const revHeader = ["Snag_ID", "Tower", "Floor", "Flat", "Location", "Track", "Revision_Index", "Start_Timestamp", "End_Timestamp", "Calculated_TAT_Minutes", "Calculated_TAT_Formatted", "Start_GPS_Latitude", "Start_GPS_Longitude", "Geofence_Verified", "Inspector_Name", "Status", "Anomaly_Photo_URL", "Rectification_Photo_URL", "Comments"];
 
-    const xmlDoc = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1E3A8A" ss:Pattern="Solid"/></Style>
-  <Style ss:ID="sub"><Font ss:Bold="1"/></Style>
- </Styles>
- <Worksheet ss:Name="Unit_Summary">
-  <Table>
-   ${xmlRow(["AURO REALTY — UNIT SUMMARY & TRADE-WISE SNAG REPORT (Trade Filter: " + tradeFilter + ")"], "sub")}
-   ${xmlRow(summaryHeader, "hdr")}
-   ${xmlRow(summaryMetrics)}
-   <Row></Row>
-   ${xmlRow(snagHeader, "hdr")}
-   ${rows.length ? rows.map((rw) => xmlRow(rw)).join("\n   ") : xmlRow(["No snags matching filter " + tradeFilter])}
-  </Table>
- </Worksheet>
- <Worksheet ss:Name="Inspection_Revision_Logs">
-  <Table>
-   ${xmlRow(revHeader, "hdr")}
-   ${revLogRows.length ? revLogRows.map((rw) => xmlRow(rw)).join("\n   ") : xmlRow(["No revision cycles recorded yet."])}
-  </Table>
- </Worksheet>
-</Workbook>`;
+    const unitSummaryRows = [
+      { cells: [`AURO REALTY — UNIT SUMMARY & TRADE-WISE SNAG REPORT (Trade Filter: ${tradeFilter})`], style: 2, height: 24 },
+      { cells: summaryHeader, style: 1, height: 24 },
+      { cells: summaryMetrics, style: 0 },
+      { cells: [] },
+      { cells: snagHeader, style: 1, height: 24 },
+      ...(rows.length ? rows.map((rw) => ({ cells: rw, style: 0 })) : [{ cells: [`No snags matching filter ${tradeFilter}`], style: 0 }])
+    ];
 
-    const blob = new Blob([xmlDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    downloadBlob(blob, `AURO_QMS_MultiRev_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}_${tradeFilter.replace(/\W+/g, "_")}.xls`);
+    const revLogSheetRows = [
+      { cells: revHeader, style: 1, height: 24 },
+      ...(revLogRows.length ? revLogRows.map((rw) => ({ cells: rw, style: 0 })) : [{ cells: ["No revision cycles recorded yet."], style: 0 }])
+    ];
+
+    const blob = window.HandoverXlsxGenerator.buildWorkbookBlob([
+      {
+        name: "Unit_Summary",
+        colWidths: [18, 28, 48, 22, 18, 16, 20, 14, 18, 26, 14],
+        rows: unitSummaryRows
+      },
+      {
+        name: "Inspection_Revision_Logs",
+        colWidths: [10, 12, 12, 12, 16, 12, 14, 20, 20, 22, 22, 18, 18, 16, 24, 20, 44, 44, 34],
+        rows: revLogSheetRows
+      }
+    ]);
+    downloadBlob(blob, `AURO_QMS_MultiRev_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}_${tradeFilter.replace(/\W+/g, "_")}.xlsx`);
   }
 
   // ================= 4. QUALITY HEAD VIEW (APPROVES NEW ROOMS & CHECKLIST POINTS) =================

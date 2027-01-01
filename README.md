@@ -17,7 +17,7 @@ Interactive Pre-Delivery Snag Inspection & Quality Management System (QMS) web a
   - **QC Re-Inspection**: Supports **`Yes (Approved)`**, **`Not Applicable (NA)`**, **`Deferred (Possession)`**, **`No (Not Complied)`**, and **`✓ Approve All Rectified (Done)`** bulk approval while preserving every historical revision cycle immutably.
 - **Normalized Multi-Revision PDF & Excel Exports**:
   - **PDF Report**: Landscape tabular report matching `Inspection_Revision_Logs` with one row per revision cycle (`R0`, `R1`, `R2`...), showing Snag ID, Location/Track, Revision, Start → End timestamps, calculated TAT, GPS & geofence status, Inspector, Status, full Comments & Defect Category, and embedded Anomaly & Rectification JPEG photos.
-  - **Trade-Wise Excel (`.xls`)**: Two-sheet workbook (`Unit_Summary` + `Inspection_Revision_Logs`) with numeric TAT minutes, formatted TAT, GPS coordinates, and sanitized `evidence://` references.
+  - **Trade-Wise Excel (`.xlsx`)**: Pure-JS OOXML two-sheet workbook (`Unit_Summary` + `Inspection_Revision_Logs`) with styled headers, column widths, numeric TAT minutes, formatted TAT, GPS coordinates, and sanitized `evidence://` references.
   - **Interim Exports**: Tower-In-Charge can download interim or final PDF/Excel reports at any stage.
 - **Centralized QMS Analytics Dashboard**:
   - Tracks Overall MEP TAT, Overall Civil QC TAT, Final Inspection TAT, Average Revisions/Location, Location-wise MEP/QC TAT, Revision-wise TAT (`R0`/`R1`/`R2`), and First-Time-Right efficiency.
@@ -44,4 +44,4 @@ Then open `http://localhost:8080/`.
 
 ## GitHub Pages Deployment
 
-All assets (`index.html`, `styles.css`, `checklist-data.js`, `app.js`, `pdf-generator.js`, `ui.js`) use relative paths and run 100% client-side with `localStorage`, requiring no build step or backend. Enable **Settings → Pages → Deploy from a branch (`main` / `/ (root)`)**.
+All assets (`index.html`, `styles.css`, `checklist-data.js`, `app.js`, `pdf-generator.js`, `xlsx-generator.js`, `ui.js`) use relative paths and run 100% client-side with `localStorage`, requiring no build step or backend. Enable **Settings → Pages → Deploy from a branch (`main` / `/ (root)`)**.
