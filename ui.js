@@ -1416,7 +1416,7 @@
         camStep.style.display = "block";
       } else {
         verifiedGps = null;
-        stEl.innerHTML = `<div class="alert alert-danger">✕ <strong>Outside Site Geofence!</strong> ${dist}m away (limit: ${geo.radiusMeters}m). Proceed to physical site location to enable Start Inspection.</div>`;
+        stEl.innerHTML = `<div class="alert alert-danger">✕ <strong>Proximity error:</strong> You must be within ${geo.radiusMeters}m of ${esc(insp.tower)} to start inspection (currently ${dist}m away).</div>`;
         camStep.style.display = "none";
       }
     }
@@ -1437,11 +1437,12 @@
     };
 
     document.getElementById("btn-start-capture-photo").onclick = () => {
+      const gpsTag = verifiedGps ? `Lat: ${verifiedGps.lat.toFixed(4)}, Lng: ${verifiedGps.lng.toFixed(4)}` : "";
       openCameraModal(
         `Start Inspection R${revIdx} — ${loc.name}`,
-        `Live camera snap with GPS (${verifiedGps?.lat?.toFixed(4)}, ${verifiedGps?.lng?.toFixed(4)}) & timestamp watermark.`,
-        `${track.toUpperCase()} R${revIdx}: ${loc.name}`,
-        `${insp.tower} - Flat ${insp.flatNo}`,
+        `Live camera snap with GPS (${gpsTag}) & timestamp watermark.`,
+        `${insp.project} | ${insp.tower} - Flat ${insp.flatNo} - ${loc.name}`,
+        `Inspector: ${trackTitle} | R${revIdx} | ${gpsTag}`,
         (dataUrl) => {
           capturedPhoto = dataUrl;
           document.getElementById("start-photo-preview").innerHTML = `<img src="${dataUrl}" class="thumb-img" />`;
@@ -1789,12 +1790,24 @@
 
   function exportTradeWiseExcel(insp, tradeFilter) {
     const unitChecklist = getUnitChecklist(insp.unitType);
+    const tots = Store.computeOverallTats(insp, unitChecklist);
     const rows = [];
     const revLogRows = [];
+    let closedCount = 0;
+    let openCount = 0;
+
+    function xmlCell(val, styleId = "") {
+      const s = styleId ? ` ss:StyleID="${styleId}"` : "";
+      return `<Cell${s}><Data ss:Type="String">${esc(String(val ?? ""))}</Data></Cell>`;
+    }
+    function xmlRow(cells, styleId = "") {
+      return `<Row>${cells.map((c) => xmlCell(c, styleId)).join("")}</Row>`;
+    }
 
     ["civil", "mep"].forEach((track) => {
-      const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
+      const trackLabel = track === "civil" ? "CIVIL_QC" : "MEP_QC";
       unitChecklist.forEach((loc) => {
+        const locCycles = (insp.inspectionCycles || []).filter((c) => c.locationId === loc.id && c.track === track);
         getLocPoints(loc).forEach(({ item, pt }) => {
           const r = insp.responses[Store.getRespKey(track, pt.id)];
           if (!r) return;
@@ -1803,126 +1816,100 @@
           const param = pt.parameter || item.name;
           if (tradeFilter !== "ALL" && param !== tradeFilter) return;
 
+          if (r.value === "YES" || r.value === "NA") closedCount++;
+          else openCount++;
+
           const hist = Array.isArray(r.revisionHistory) && r.revisionHistory.length > 0 ? r.revisionHistory : [];
           const workSec = hist.reduce((s, h) => s + (Number(h.tatSeconds) || 0), 0);
           const spanSec = r.issueDate && r.closureDate ? Math.max(0, Math.round((new Date(r.closureDate) - new Date(r.issueDate)) / 1000)) : null;
 
-          rows.push({
-            location: loc.name,
-            parameter: `${param} (${pt.defectCategory || "-"})`,
-            desc: `#${pt.sno} ${pt.text} | QC: ${r.comment || "-"} | Site: ${r.siteRectificationComment || "-"}`,
-            issuedBy: r.issuedBy || trackLabel,
-            issueDate: r.issueDate ? r.issueDate.replace("T", " ").slice(0, 16) : "-",
-            anomalyPhoto: r.photos?.length ? `Captured (${r.photos.length})` : "None",
-            rectPhoto: r.siteRectificationPhotos?.length ? `Captured (${r.siteRectificationPhotos.length})` : (r.siteRectificationStatus || "None"),
-            revCount: `R${r.revision || 0}`,
-            closureDate: r.closureDate ? r.closureDate.replace("T", " ").slice(0, 16) : "Open",
-            tat: `Work: ${Store.formatDurationSec(workSec)} | Total: ${spanSec !== null ? Store.formatDurationSec(spanSec) : "Open"}`
-          });
+          rows.push([
+            loc.name,
+            `${param} (${pt.defectCategory || "-"})`,
+            `#${pt.sno} ${pt.text} | QC: ${r.comment || "-"} | Site: ${r.siteRectificationComment || "-"}`,
+            r.issuedBy || trackLabel,
+            r.issueDate ? r.issueDate.replace("T", " ").slice(0, 16) : "-",
+            r.photos?.length ? `Captured (${r.photos.length})` : "None",
+            r.siteRectificationPhotos?.length ? `Captured (${r.siteRectificationPhotos.length})` : (r.siteRectificationStatus || "None"),
+            `R${r.revision || 0}`,
+            r.closureDate ? r.closureDate.replace("T", " ").slice(0, 16) : "Open",
+            `Work: ${Store.formatDurationSec(workSec)} | Total: ${spanSec !== null ? Store.formatDurationSec(spanSec) : "Open"}`
+          ]);
 
           hist.forEach((h) => {
-            revLogRows.push({
-              cycleId: h.cycleId || "-",
-              rev: `R${h.revision}`,
-              flat: `${insp.tower} / ${insp.floor} / Flat ${insp.flatNo}`,
-              location: loc.name,
-              track: trackLabel,
-              snagId: `#${pt.sno}`,
-              param,
-              startTs: h.startTimestamp ? h.startTimestamp.replace("T", " ").slice(0, 19) : "-",
-              endTs: h.endTimestamp ? h.endTimestamp.replace("T", " ").slice(0, 19) : "-",
-              cycleTat: Store.formatDurationSec(h.tatSeconds),
-              status: h.status,
-              inspector: h.inspector || trackLabel,
-              comment: h.comment || "-"
-            });
+            const cyc = locCycles.find((c) => c.cycleId === h.cycleId || c.revisionIndex === h.revision) || {};
+            const tatMins = h.tatSeconds ? (Number(h.tatSeconds) / 60).toFixed(1) : "0.0";
+            revLogRows.push([
+              `#${pt.sno}`,
+              insp.tower,
+              insp.floor,
+              `Flat ${insp.flatNo}`,
+              loc.name,
+              trackLabel,
+              `R${h.revision}`,
+              h.startTimestamp ? h.startTimestamp.replace("T", " ").slice(0, 19) : "-",
+              h.endTimestamp ? h.endTimestamp.replace("T", " ").slice(0, 19) : "-",
+              tatMins,
+              Store.formatDurationSec(h.tatSeconds),
+              cyc.startGps?.lat ?? "-",
+              cyc.startGps?.lng ?? "-",
+              cyc.startGps ? "TRUE" : "FALSE",
+              h.inspector || trackLabel,
+              h.status,
+              r.photos?.length ? `evidence://${insp.tower}/Flat_${insp.flatNo}/${loc.name}/R${h.revision}_anomaly.jpg` : "None",
+              r.siteRectificationPhotos?.length ? `evidence://${insp.tower}/Flat_${insp.flatNo}/${loc.name}/R${h.revision}_rectified.jpg` : "None",
+              h.comment || "-"
+            ]);
           });
         });
       });
     });
 
-    const tableRows = rows
-      .map(
-        (rw) => `<tr>
-          <td>${esc(rw.location)}</td>
-          <td>${esc(rw.parameter)}</td>
-          <td>${esc(rw.desc)}</td>
-          <td>${esc(rw.issuedBy)}</td>
-          <td>${esc(rw.issueDate)}</td>
-          <td>${esc(rw.anomalyPhoto)}</td>
-          <td>${esc(rw.rectPhoto)}</td>
-          <td>${esc(rw.revCount)}</td>
-          <td>${esc(rw.closureDate)}</td>
-          <td>${esc(rw.tat)}</td>
-        </tr>`
-      )
-      .join("");
+    const summaryHeader = ["Project", "Unit Type", "Tower", "Floor", "Flat", "Overall MEP TAT", "Overall Civil QC TAT", "Final Inspection TAT", "Total Snags", "Closed", "Open Rework"];
+    const summaryMetrics = [
+      insp.project,
+      insp.unitType,
+      insp.tower,
+      insp.floor,
+      `Flat ${insp.flatNo}`,
+      Store.formatDurationSec(tots.overallMepSec),
+      Store.formatDurationSec(tots.overallCivilSec),
+      Store.formatDurationSec(tots.finalUnitSec),
+      String(rows.length),
+      String(closedCount),
+      String(openCount)
+    ];
+    const snagHeader = ["Location", "Parameter / Category", "Defect Description", "Issued By", "Issue Date (R0)", "Anomaly Photo", "Rectification Photo", "Revision Count", "Closure Date", "Turnaround Time (TAT)"];
+    const revHeader = ["Snag_ID", "Tower", "Floor", "Flat", "Location", "Track", "Revision_Index", "Start_Timestamp", "End_Timestamp", "Calculated_TAT_Minutes", "Calculated_TAT_Formatted", "Start_GPS_Latitude", "Start_GPS_Longitude", "Geofence_Verified", "Inspector_Name", "Status", "Anomaly_Photo_URL", "Rectification_Photo_URL", "Comments"];
 
-    const revRowsHtml = revLogRows
-      .map(
-        (l) => `<tr>
-          <td>${esc(l.cycleId)}</td>
-          <td>${esc(l.rev)}</td>
-          <td>${esc(l.flat)}</td>
-          <td>${esc(l.location)}</td>
-          <td>${esc(l.track)}</td>
-          <td>${esc(l.snagId)}</td>
-          <td>${esc(l.param)}</td>
-          <td>${esc(l.startTs)}</td>
-          <td>${esc(l.endTs)}</td>
-          <td>${esc(l.cycleTat)}</td>
-          <td>${esc(l.status)}</td>
-          <td>${esc(l.inspector)}</td>
-          <td>${esc(l.comment)}</td>
-        </tr>`
-      )
-      .join("");
+    const xmlDoc = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1E3A8A" ss:Pattern="Solid"/></Style>
+  <Style ss:ID="sub"><Font ss:Bold="1"/></Style>
+ </Styles>
+ <Worksheet ss:Name="Unit_Summary">
+  <Table>
+   ${xmlRow(["AURO REALTY — UNIT SUMMARY & TRADE-WISE SNAG REPORT (Trade Filter: " + tradeFilter + ")"], "sub")}
+   ${xmlRow(summaryHeader, "hdr")}
+   ${xmlRow(summaryMetrics)}
+   <Row></Row>
+   ${xmlRow(snagHeader, "hdr")}
+   ${rows.length ? rows.map((rw) => xmlRow(rw)).join("\n   ") : xmlRow(["No snags matching filter " + tradeFilter])}
+  </Table>
+ </Worksheet>
+ <Worksheet ss:Name="Inspection_Revision_Logs">
+  <Table>
+   ${xmlRow(revHeader, "hdr")}
+   ${revLogRows.length ? revLogRows.map((rw) => xmlRow(rw)).join("\n   ") : xmlRow(["No revision cycles recorded yet."])}
+  </Table>
+ </Worksheet>
+</Workbook>`;
 
-    const htmlDoc = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
-      <head><meta charset="UTF-8" /></head>
-      <body>
-        <h3>AURO REALTY — Trade-Wise Snag Summary (${esc(insp.project)} | ${esc(insp.tower)} | ${esc(insp.floor)} | Flat ${esc(insp.flatNo)} | Trade: ${esc(tradeFilter)})</h3>
-        <table border="1" cellpadding="5" cellspacing="0">
-          <tr style="background:#1e3a8a; color:#ffffff; font-weight:bold;">
-            <th>Location</th>
-            <th>Parameter / Category</th>
-            <th>Defect Description</th>
-            <th>Issued By</th>
-            <th>Issue Date (R0)</th>
-            <th>Anomaly Photo</th>
-            <th>Rectification Photo</th>
-            <th>Revision Count</th>
-            <th>Closure Date</th>
-            <th>Turnaround Time (TAT)</th>
-          </tr>
-          ${tableRows || `<tr><td colspan="10">No snags matching filter "${esc(tradeFilter)}".</td></tr>`}
-        </table>
-        <br/><br/>
-        <h3>Inspection_Revision_Logs (Normalized Audit History: R0, R1, ... Rn)</h3>
-        <table border="1" cellpadding="5" cellspacing="0">
-          <tr style="background:#0f172a; color:#ffffff; font-weight:bold;">
-            <th>Cycle ID</th>
-            <th>Revision</th>
-            <th>Flat</th>
-            <th>Location</th>
-            <th>Track</th>
-            <th>Snag ID</th>
-            <th>Parameter</th>
-            <th>Start Timestamp</th>
-            <th>End Timestamp</th>
-            <th>Cycle TAT</th>
-            <th>Status</th>
-            <th>Inspector</th>
-            <th>Comments</th>
-          </tr>
-          ${revRowsHtml || `<tr><td colspan="13">No revision cycles recorded yet.</td></tr>`}
-        </table>
-      </body>
-      </html>
-    `;
-    const blob = new Blob([htmlDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    downloadBlob(blob, `AURO_TradeWise_Snags_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}_${tradeFilter.replace(/\W+/g, "_")}.xls`);
+    const blob = new Blob([xmlDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    downloadBlob(blob, `AURO_QMS_MultiRev_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}_${tradeFilter.replace(/\W+/g, "_")}.xls`);
   }
 
   // ================= 4. QUALITY HEAD VIEW (APPROVES NEW ROOMS & CHECKLIST POINTS) =================
@@ -2249,107 +2236,222 @@
     }
   }
 
-  // ================= 6. OPERATIONAL & MONTHLY KPI DASHBOARD =================
+  // ================= 6. CENTRALIZED QMS ANALYTICS DASHBOARD (8 MANDATORY KPIs) =================
+  function medianOf(arr) {
+    if (!arr.length) return null;
+    const s = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 !== 0 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+  }
+
+  function avgOf(arr) {
+    if (!arr.length) return null;
+    return Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+  }
+
   function renderDashboard(root) {
-    let totalPointsChecked = 0;
-    let r0Cleared = 0;
-    let pendingCivilLocs = 0;
-    let pendingMepLocs = 0;
-    let totalTatHrs = 0;
-    let closedSnags = 0;
+    let totalPointsChecked = 0, r0Cleared = 0;
+    const overallMepSecs = [], overallCivilSecs = [], finalUnitSecs = [];
+    const locMepMap = {}, locCivilMap = {}, locRevCount = {};
+    const revTatMap = { civil: { 0: [], 1: [], 2: [] }, mep: { 0: [], 1: [], 2: [] } };
+    const allCycleRows = [];
 
     state.inspections.forEach((insp) => {
       const unitLocs = getUnitChecklist(insp.unitType);
-      unitLocs.forEach((loc) => {
-        if (Store.getTrackState(insp, loc.id, "civil").status !== "APPROVED") pendingCivilLocs++;
-        if (Store.getTrackState(insp, loc.id, "mep").status !== "APPROVED") pendingMepLocs++;
+      const tots = Store.computeOverallTats(insp, unitLocs);
+      if (tots.overallMepSec !== null) overallMepSecs.push(tots.overallMepSec);
+      if (tots.overallCivilSec !== null) overallCivilSecs.push(tots.overallCivilSec);
+      if (tots.finalUnitSec !== null) finalUnitSecs.push(tots.finalUnitSec);
+
+      (insp.inspectionCycles || []).forEach((c) => {
+        const locName = c.locationName || c.locationId;
+        const sec = Number(c.calculatedTatSeconds) || 0;
+        if (c.track === "mep") {
+          locMepMap[locName] = locMepMap[locName] || [];
+          locMepMap[locName].push(sec);
+        } else {
+          locCivilMap[locName] = locCivilMap[locName] || [];
+          locCivilMap[locName].push(sec);
+        }
+        locRevCount[locName] = (locRevCount[locName] || 0) + 1;
+        const tier = Math.min(2, c.revisionIndex || 0);
+        if (revTatMap[c.track]) revTatMap[c.track][tier].push(sec);
+
+        allCycleRows.push({
+          tower: insp.tower,
+          floor: insp.floor,
+          flat: insp.flatNo,
+          locName,
+          track: c.track === "mep" ? "MEP QC" : "Civil QC",
+          rev: `R${c.revisionIndex || 0}`,
+          inspector: c.inspectorUserId || "-",
+          gps: c.startGps ? `${Number(c.startGps.lat).toFixed(4)}, ${Number(c.startGps.lng).toFixed(4)} (${c.startGps.distanceMeters || 0}m)` : "-",
+          start: c.startTimestamp ? c.startTimestamp.replace("T", " ").slice(0, 16) : "-",
+          end: c.endTimestamp ? c.endTimestamp.replace("T", " ").slice(0, 16) : "-",
+          tat: Store.formatDurationSec(sec),
+          status: c.status,
+          photo: c.startPhotoUrl || null
+        });
       });
+
       Object.values(insp.responses || {}).forEach((r) => {
         if (r && r.value) {
           totalPointsChecked++;
-          if ((r.revision || 0) === 0 && !r.hadAnomaly && (r.value === "YES" || r.value === "NA")) {
-            r0Cleared++;
-          }
-          if (r.issueDate && r.closureDate) {
-            totalTatHrs += Math.max(0, (new Date(r.closureDate) - new Date(r.issueDate)) / 3600000);
-            closedSnags++;
-          }
+          if ((r.revision || 0) === 0 && !r.hadAnomaly && (r.value === "YES" || r.value === "NA")) r0Cleared++;
         }
       });
     });
 
     const ftrPct = totalPointsChecked > 0 ? ((r0Cleared / totalPointsChecked) * 100).toFixed(1) : "100.0";
-    const avgTat = closedSnags > 0 ? `${(totalTatHrs / closedSnags / 24).toFixed(1)} days` : "N/A";
+    const totalLocsVisited = Object.keys(locRevCount).length || 1;
+    const avgRevsPerLoc = (allCycleRows.length / totalLocsVisited).toFixed(2);
+    const allRoomNames = [...new Set([...Object.keys(locMepMap), ...Object.keys(locCivilMap)])];
+    const hotspotList = Object.entries(locRevCount).sort((a, b) => b[1] - a[1]);
+    const maxHotspot = hotspotList[0]?.[1] || 1;
+
+    const fTower = ui.dashTower || "ALL";
+    const fTrack = ui.dashTrack || "ALL";
+    const filteredLogs = allCycleRows.filter((r) => (fTower === "ALL" || r.tower === fTower) && (fTrack === "ALL" || r.track === fTrack));
 
     root.innerHTML = `
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">📊 Operational &amp; Monthly QMS KPI Dashboard</h2>
-            <div class="muted">Real-time visibility across Flat-Wise Status, Pending Civil vs. MEP Inspections, Turnaround Time (TAT), and First-Time-Right (R0) Efficiency.</div>
+            <h2 class="card-title">📊 Centralized QMS Analytics Dashboard (8 Core KPIs)</h2>
+            <div class="muted">Location-wise &amp; Overall MEP/QC TAT, Final Inspection TAT, Revision-wise TAT, Hotspot Rework &amp; Full Audit History.</div>
           </div>
+          <span class="status-pill status-APPROVED">First-Time-Right (R0): ${ftrPct}%</span>
         </div>
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">First-Time-Right (R0) Efficiency</div>
-            <div class="kpi-value" style="color:var(--success);">${ftrPct}%</div>
-            <div class="muted">${r0Cleared} / ${totalPointsChecked} points cleared in R0</div>
+            <div class="kpi-label">Overall MEP TAT (Avg)</div>
+            <div class="kpi-value" style="color:var(--warning);">${Store.formatDurationSec(avgOf(overallMepSecs))}</div>
+            <div class="muted">Unit start → 100% MEP approval</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Pending Civil QC Locations</div>
-            <div class="kpi-value" style="color:var(--primary);">${pendingCivilLocs}</div>
-            <div class="muted">Across ${state.inspections.length} flats</div>
+            <div class="kpi-label">Overall Civil QC TAT (Avg)</div>
+            <div class="kpi-value" style="color:var(--primary);">${Store.formatDurationSec(avgOf(overallCivilSecs))}</div>
+            <div class="muted">Unit start → 100% Civil QC approval</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Pending MEP QC Locations</div>
-            <div class="kpi-value" style="color:var(--warning);">${pendingMepLocs}</div>
-            <div class="muted">Parallel MEP track</div>
+            <div class="kpi-label">Final Inspection TAT (Avg)</div>
+            <div class="kpi-value" style="color:var(--success);">${Store.formatDurationSec(avgOf(finalUnitSecs))}</div>
+            <div class="muted">Unit start → Tower-In-Charge sign-off</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Avg Snag Turnaround Time (TAT)</div>
-            <div class="kpi-value">${avgTat}</div>
-            <div class="muted">Based on ${closedSnags} closed snag(s)</div>
+            <div class="kpi-label">Avg Cycles / Location</div>
+            <div class="kpi-value">${avgRevsPerLoc}</div>
+            <div class="muted">${allCycleRows.length} total inspection cycles</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">1 &amp; 2. Location-Wise MEP vs. Civil QC TAT</h3></div>
+          <div class="table-wrap" style="max-height:290px; overflow-y:auto;">
+            <table>
+              <thead><tr><th>Location</th><th>MEP TAT (Avg / Med)</th><th>Civil QC TAT (Avg / Med)</th></tr></thead>
+              <tbody>
+                ${
+                  allRoomNames.length === 0
+                    ? `<tr><td colspan="3" class="muted">No completed cycles yet.</td></tr>`
+                    : allRoomNames
+                        .map((rn) => {
+                          const mArr = locMepMap[rn] || [];
+                          const cArr = locCivilMap[rn] || [];
+                          return `<tr>
+                            <td><strong>${esc(rn)}</strong></td>
+                            <td>${Store.formatDurationSec(avgOf(mArr))} / ${Store.formatDurationSec(medianOf(mArr))}</td>
+                            <td>${Store.formatDurationSec(avgOf(cArr))} / ${Store.formatDurationSec(medianOf(cArr))}</td>
+                          </tr>`;
+                        })
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">6 &amp; 7. Revision-Wise TAT &amp; Location Rework Hotspots</h3></div>
+          <table style="margin-bottom:14px;">
+            <thead><tr><th>Revision Tier</th><th>Civil QC Avg TAT</th><th>MEP QC Avg TAT</th></tr></thead>
+            <tbody>
+              <tr><td><strong>R0 (Initial Pass)</strong></td><td>${Store.formatDurationSec(avgOf(revTatMap.civil[0]))}</td><td>${Store.formatDurationSec(avgOf(revTatMap.mep[0]))}</td></tr>
+              <tr><td><strong>R1 (1st Re-Inspection)</strong></td><td>${Store.formatDurationSec(avgOf(revTatMap.civil[1]))}</td><td>${Store.formatDurationSec(avgOf(revTatMap.mep[1]))}</td></tr>
+              <tr><td><strong>R2+ (Escalated)</strong></td><td>${Store.formatDurationSec(avgOf(revTatMap.civil[2]))}</td><td>${Store.formatDurationSec(avgOf(revTatMap.mep[2]))}</td></tr>
+            </tbody>
+          </table>
+          <div style="font-weight:700; font-size:12px; margin-bottom:6px; color:var(--text-muted);">REVISIONS REQUIRED PER LOCATION (HOTSPOTS)</div>
+          <div style="max-height:130px; overflow-y:auto;">
+            ${hotspotList
+              .slice(0, 8)
+              .map(([rn, cnt]) => {
+                const pct = Math.round((cnt / maxHotspot) * 100);
+                return `<div style="margin-bottom:6px;">
+                  <div style="display:flex; justify-content:space-between; font-size:12px;"><span>${esc(rn)}</span><strong>${cnt} cycle(s)</strong></div>
+                  <div style="height:6px; background:#e2e8f0; border-radius:4px;"><div style="width:${pct}%; height:100%; background:#2563eb; border-radius:4px;"></div></div>
+                </div>`;
+              })
+              .join("")}
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Flat-Wise &amp; Location-Wise Status</h3></div>
-        <div class="table-wrap">
+        <div class="card-header">
+          <h3 class="card-title">8. Complete Inspection &amp; Revision Audit History (${filteredLogs.length})</h3>
+          <div style="display:flex; gap:8px;">
+            <select id="dash-filter-tower" style="width:auto;">
+              <option value="ALL">All Towers</option>
+              ${state.towers.map((t) => `<option value="${esc(t)}" ${fTower === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+            <select id="dash-filter-track" style="width:auto;">
+              <option value="ALL">All Disciplines</option>
+              <option value="Civil QC" ${fTrack === "Civil QC" ? "selected" : ""}>Civil QC</option>
+              <option value="MEP QC" ${fTrack === "MEP QC" ? "selected" : ""}>MEP QC</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:320px; overflow-y:auto;">
           <table>
             <thead>
-              <tr>
-                <th>Project &amp; Unit</th>
-                <th>Tower / Floor / Flat</th>
-                <th>Site Declaration</th>
-                <th>Civil QC Status</th>
-                <th>MEP QC Status</th>
-                <th>Open Snags</th>
-              </tr>
+              <tr><th>Unit</th><th>Location</th><th>Track</th><th>Rev</th><th>Inspector &amp; GPS</th><th>Start → End</th><th>TAT</th><th>Status</th><th>Photo</th></tr>
             </thead>
             <tbody>
-              ${state.inspections
-                .map((i) => {
-                  const s = getInspectionStats(i);
-                  const tots = Store.computeOverallTats(i, getUnitChecklist(i.unitType));
-                  return `
-                    <tr>
-                      <td><strong>${esc(i.project)}</strong> (${esc(i.unitType)})</td>
-                      <td>${esc(i.tower)} • ${esc(i.floor)} • Flat ${esc(i.flatNo)}</td>
-                      <td><span class="status-pill ${i.siteDeclared ? "status-APPROVED" : "status-PENDING"}">${i.siteDeclared ? "Declared" : "Pending"}</span></td>
-                      <td>${s.civil.locsApproved}/${s.totalLocs} Approved <div class="muted" style="font-size:11px;">TAT: ${Store.formatDurationSec(tots.overallCivilSec)}</div></td>
-                      <td>${s.mep.locsApproved}/${s.totalLocs} Approved <div class="muted" style="font-size:11px;">TAT: ${Store.formatDurationSec(tots.overallMepSec)}</div></td>
-                      <td>Civil: ${s.civil.no} | MEP: ${s.mep.no} <div class="muted" style="font-size:11px;">Final TAT: ${Store.formatDurationSec(tots.finalUnitSec)}</div></td>
-                    </tr>
-                  `;
-                })
-                .join("")}
+              ${
+                filteredLogs.length === 0
+                  ? `<tr><td colspan="9" class="muted">No audit logs matching filter.</td></tr>`
+                  : filteredLogs
+                      .slice(0, 60)
+                      .map(
+                        (l) => `<tr>
+                          <td>${esc(l.tower)} / ${esc(l.flat)}</td>
+                          <td><strong>${esc(l.locName)}</strong></td>
+                          <td>${esc(l.track)}</td>
+                          <td><strong>${esc(l.rev)}</strong></td>
+                          <td>${esc(l.inspector)}<div class="muted" style="font-size:10px;">${esc(l.gps)}</div></td>
+                          <td style="font-size:11px;">${esc(l.start)}<br/>→ ${esc(l.end)}</td>
+                          <td><strong>${esc(l.tat)}</strong></td>
+                          <td><span class="status-pill status-${esc(l.status)}">${esc(l.status)}</span></td>
+                          <td>${l.photo ? `<img src="${l.photo}" class="thumb-img" style="width:48px; height:30px;" data-lightbox-title="${esc(l.locName)} (${esc(l.rev)})" />` : "-"}</td>
+                        </tr>`
+                      )
+                      .join("")
+              }
             </tbody>
           </table>
         </div>
       </div>
     `;
+
+    document.getElementById("dash-filter-tower").onchange = (e) => { ui.dashTower = e.target.value; render(); };
+    document.getElementById("dash-filter-track").onchange = (e) => { ui.dashTrack = e.target.value; render(); };
+    root.querySelectorAll("[data-lightbox-title]").forEach((img) => {
+      img.onclick = () => openPhotoLightbox(img.dataset.lightboxTitle, img.src);
+    });
   }
 
   function render() {
