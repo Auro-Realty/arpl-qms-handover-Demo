@@ -25,6 +25,26 @@
     sigDataUrl: null
   };
 
+  let timerInterval = null;
+
+  function formatTimer(startIso) {
+    if (!startIso) return "00:00:00";
+    const sec = Math.max(0, Math.floor((Date.now() - new Date(startIso).getTime()) / 1000));
+    const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+    const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${h}:${m}:${s}`;
+  }
+
+  function startLiveTimerTick() {
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      document.querySelectorAll("[data-live-timer]").forEach((el) => {
+        el.textContent = formatTimer(el.dataset.liveTimer);
+      });
+    }, 1000);
+  }
+
   function save() {
     Store.saveState(state);
   }
@@ -107,16 +127,6 @@
         (l) => Store.getTrackState(insp, l.id, "civil").status === "APPROVED" && Store.getTrackState(insp, l.id, "mep").status === "APPROVED"
       ).length
     };
-  }
-
-  function formatTat(issueIso, closeIso) {
-    if (!issueIso || !closeIso) return "-";
-    const d1 = new Date(issueIso);
-    const d2 = new Date(closeIso);
-    if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return "-";
-    const hrs = Math.max(0, Math.round((d2 - d1) / 3600000));
-    if (hrs < 24) return `${hrs}h`;
-    return `${(hrs / 24).toFixed(1)}d`;
   }
 
   // ================= LIVE CAMERA MODAL (NO GALLERY UPLOAD) =================
@@ -758,10 +768,14 @@
     const isLocApproved = locState.status === "APPROVED";
     const isWaitingSite = locState.status === "ANOMALIES_SENT_TO_SITE";
     const isRectifiedReview = locState.status === "RECTIFIED_FOR_QA";
-    const isLocLocked = isLocApproved || isWaitingSite;
+    const isCycleStarted = Boolean(locState.activeStartTimestamp);
+    const isLocLocked = isLocApproved || isWaitingSite || !isCycleStarted;
+    const revIdx = locState.activeRevisionIndex || 0;
     const locPhotoKey = `${track}_${selectedLoc?.id}`;
     const hasLocPhoto = selectedLoc && Boolean(insp.locationPhotos[locPhotoKey]);
     const lp = selectedLoc ? getLocationProgress(insp, selectedLoc, track) : { total: 0, filled: 0, yes: 0, no: 0, na: 0 };
+    const locCycles = (insp.inspectionCycles || []).filter((c) => c.locationId === selectedLoc?.id && c.track === track);
+    const locTotalWorkSec = locCycles.reduce((s, c) => s + (c.calculatedTatSeconds || 0), 0);
 
     let html = `
       <div class="card">
@@ -819,42 +833,55 @@
 
         <div style="margin-top:14px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;">
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <button class="btn btn-success" id="btn-all-yes" ${!hasLocPhoto || isLocLocked ? "disabled" : ""}>
+            ${
+              !isLocApproved && !isWaitingSite && !isCycleStarted
+                ? `<button class="btn btn-primary" id="btn-start-inspection">▶ Start Inspection (R${revIdx}) — Geofence + Live Photo</button>`
+                : ""
+            }
+            ${
+              isCycleStarted
+                ? `<span class="status-pill status-SUBMITTED_TO_QA">⏱ R${revIdx} Active Timer: <strong data-live-timer="${esc(
+                    locState.activeStartTimestamp
+                  )}">${formatTimer(locState.activeStartTimestamp)}</strong></span>`
+                : ""
+            }
+            <button class="btn btn-success" id="btn-all-yes" ${!isCycleStarted || isLocLocked || isRectifiedReview ? "disabled" : ""}>
               ✓ All YES (All OK, No Concerns)
             </button>
-            <button class="btn btn-warning" id="btn-raise-concern" ${!hasLocPhoto || isLocLocked ? "disabled" : ""}>
+            <button class="btn btn-warning" id="btn-raise-concern" ${!isCycleStarted || isLocLocked ? "disabled" : ""}>
               ⚠ Raise Concern
             </button>
           </div>
-          <span class="status-pill status-${esc(locState.status)}">${esc(locState.status)}</span>
+          <div style="display:flex; gap:8px; align-items:center;">
+            ${locTotalWorkSec > 0 ? `<span class="muted" style="font-size:12px;">Recorded TAT: <strong>${Store.formatDurationSec(locTotalWorkSec)}</strong></span>` : ""}
+            <span class="status-pill status-${esc(locState.status)}">${esc(locState.status)}</span>
+          </div>
         </div>
     `;
 
     if (selectedLoc) {
-      if (!hasLocPhoto) {
+      if (!isCycleStarted && !isLocApproved && !isWaitingSite) {
         html += `
           <div class="photo-gate">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div>
-                <strong>Mandatory Live Camera Photo Required for "${esc(selectedLoc.name)}" <span class="req-star">*</span></strong>
-                <div class="muted">Live Camera Capture only (with automatic date/time stamp) to unlock <strong>All YES</strong> and <strong>Raise Concern</strong>.</div>
+                <strong>Geofenced Proof-of-Presence Required to Start "${esc(selectedLoc.name)}" (Revision R${revIdx}) <span class="req-star">*</span></strong>
+                <div class="muted">Click <strong>Start Inspection (R${revIdx})</strong> to verify site GPS (≤ ${
+          (state.towerGeofences[insp.tower]?.radiusMeters) || 50
+        }m) and capture a mandatory live camera photo. Timer starts only after verification.</div>
               </div>
-              <button class="btn btn-warning" id="btn-capture-loc-photo" ${isLocLocked ? "disabled" : ""}>
-                📷 Capture Live Location Photo
-              </button>
             </div>
           </div>
         `;
-      } else {
+      } else if (hasLocPhoto) {
         const lph = insp.locationPhotos[locPhotoKey];
         html += `
           <div class="photo-verified-box">
             <img src="${lph.dataUrl}" class="thumb-img" data-lightbox-title="${trackTitle}: ${esc(selectedLoc.name)}" />
             <div style="flex:1;">
-              <div style="font-weight:700; color:var(--success);">✓ Live Location Photo Captured (${esc(selectedLoc.name)})</div>
-              <div class="muted">Timestamp: ${esc(lph.timestamp)} | Questions: ${lp.filled}/${lp.total} (YES:${lp.yes} NO:${lp.no} N/A:${lp.na})</div>
+              <div style="font-weight:700; color:var(--success);">✓ Inspection Started (R${revIdx}) — Live Photo &amp; GPS Locked</div>
+              <div class="muted">Start Timestamp: ${esc(lph.timestamp)} | Questions: ${lp.filled}/${lp.total} (YES:${lp.yes} NO:${lp.no} N/A:${lp.na})</div>
             </div>
-            ${!isLocLocked ? `<button class="btn btn-outline btn-sm" id="btn-retake-loc-photo">Retake Live Photo</button>` : ""}
           </div>
         `;
       }
@@ -875,8 +902,8 @@
       `;
     }
 
-    // Questionnaire (Initial Raise Concern OR Re-Inspection)
-    if (selectedLoc && hasLocPhoto && (ui.showQuestionnaire || isRectifiedReview)) {
+    // Questionnaire (Initial Raise Concern when cycle started OR Re-Inspection preview/active)
+    if (selectedLoc && ((isCycleStarted && ui.showQuestionnaire) || isRectifiedReview)) {
       const locPts = getLocPoints(selectedLoc);
       const raisedPts = locPts.filter(({ pt }) => {
         const r = insp.responses[Store.getRespKey(track, pt.id)];
@@ -1158,21 +1185,9 @@
       qSelectEl.onchange = (e) => { ui.pendingConcernPtId = e.target.value; render(); };
     }
 
-    const captureLocBtn = document.getElementById("btn-capture-loc-photo") || document.getElementById("btn-retake-loc-photo");
-    if (captureLocBtn && selectedLoc) {
-      captureLocBtn.onclick = () => {
-        openCameraModal(
-          `Mandatory Live Photo — ${selectedLoc.name} (${trackTitle})`,
-          `Capture live photo of ${selectedLoc.name} (${insp.tower} - Flat ${insp.flatNo}).`,
-          `${track.toUpperCase()}: ${selectedLoc.name}`,
-          `${insp.tower} - Flat ${insp.flatNo}`,
-          (dataUrl) => {
-            insp.locationPhotos[`${track}_${selectedLoc.id}`] = { dataUrl, timestamp: new Date().toLocaleString() };
-            save();
-            render();
-          }
-        );
-      };
+    const startInspBtn = document.getElementById("btn-start-inspection");
+    if (startInspBtn && selectedLoc) {
+      startInspBtn.onclick = () => openStartInspectionModal(insp, selectedLoc, track, trackTitle);
     }
 
     const allYesBtn = document.getElementById("btn-all-yes");
@@ -1183,15 +1198,22 @@
         if (hasNos && !confirm("This location has NO concerns raised. Reset all questions to YES?")) return;
         pts.forEach(({ pt }) => {
           const key = Store.getRespKey(track, pt.id);
-          insp.responses[key] = {
-            value: "YES",
-            hadAnomaly: false,
-            issuedBy: trackTitle,
-            revision: 0,
-            photos: [],
-            comment: "",
-            qaStatus: "PENDING"
-          };
+          const prev = insp.responses[key];
+          if (prev && (prev.hadAnomaly || (prev.revisionHistory && prev.revisionHistory.length > 0))) {
+            prev.value = "YES";
+            prev.qaStatus = "PENDING";
+          } else {
+            insp.responses[key] = {
+              value: "YES",
+              hadAnomaly: false,
+              issuedBy: trackTitle,
+              revision: 0,
+              photos: [],
+              comment: "",
+              qaStatus: "PENDING",
+              revisionHistory: []
+            };
+          }
         });
         ui.showQuestionnaire = false;
         ui.addingConcern = false;
@@ -1284,10 +1306,9 @@
         } else if (act === "NO") {
           r.value = "NO";
           r.qaStatus = "NOT_COMPLIED";
-          r.revision = (r.revision || 0) + 1;
           r.siteRectified = false;
           r.closureDate = "";
-          r.qaReinspectNote = `Not Complied (Revision R${r.revision}) — returned to Site Rep.`;
+          r.qaReinspectNote = `Not Complied — returned to Site Rep.`;
         }
         save();
         render();
@@ -1354,14 +1375,104 @@
     }
   }
 
+  function openStartInspectionModal(insp, loc, track, trackTitle) {
+    const locSt = Store.getTrackState(insp, loc.id, track);
+    const revIdx = locSt.activeRevisionIndex || 0;
+    const geo = state.towerGeofences[insp.tower] || { lat: 17.4435, lng: 78.3772, radiusMeters: 50 };
+    const modal = document.getElementById("gps-modal");
+    const body = document.getElementById("gps-modal-body");
+
+    body.innerHTML = `
+      <div class="alert alert-info">
+        <strong>Start Inspection (R${revIdx}) — ${esc(loc.name)} (${esc(trackTitle)})</strong><br/>
+        Tower Geofence (${esc(insp.tower)}): <code>${geo.lat}, ${geo.lng}</code> | Max Radius: <strong>${geo.radiusMeters}m</strong>
+      </div>
+      <div id="start-gps-status" class="muted" style="margin:10px 0;">Step 1: Verify your device GPS is within the tower boundary:</div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+        <button class="btn btn-primary" id="btn-start-gps-real">📡 Check Real GPS</button>
+        <button class="btn btn-success btn-sm" id="btn-start-gps-in">✓ Simulate Inside (${Math.min(25, geo.radiusMeters)}m)</button>
+        <button class="btn btn-danger btn-sm" id="btn-start-gps-out">✕ Simulate Outside (> ${geo.radiusMeters}m)</button>
+      </div>
+      <div id="start-cam-step" style="display:none; border-top:1px solid var(--border); padding-top:12px;">
+        <div style="font-weight:700; margin-bottom:6px;">Step 2: Capture Mandatory Live Camera Photo (Gallery Disabled)</div>
+        <div id="start-photo-preview" style="margin-bottom:8px;"></div>
+        <button class="btn btn-warning" id="btn-start-capture-photo">📷 Open Live Camera</button>
+        <button class="btn btn-success" id="btn-start-lock" style="display:none; width:100%; margin-top:10px;">▶ Lock Start Timestamp (T_start) &amp; Begin Timer</button>
+      </div>
+    `;
+    modal.classList.add("open");
+
+    let verifiedGps = null;
+    let capturedPhoto = null;
+
+    function evalStartGps(lat, lng, mode) {
+      const dist = Store.haversineMeters(lat, lng, geo.lat, geo.lng);
+      const inside = dist <= geo.radiusMeters;
+      const stEl = document.getElementById("start-gps-status");
+      const camStep = document.getElementById("start-cam-step");
+      if (inside) {
+        verifiedGps = { lat, lng, accuracy: 10, distanceMeters: dist, mode };
+        stEl.innerHTML = `<div class="alert alert-success">✓ <strong>Proximity Verified!</strong> ${dist}m from ${esc(insp.tower)} (limit: ${geo.radiusMeters}m).</div>`;
+        camStep.style.display = "block";
+      } else {
+        verifiedGps = null;
+        stEl.innerHTML = `<div class="alert alert-danger">✕ <strong>Outside Site Geofence!</strong> ${dist}m away (limit: ${geo.radiusMeters}m). Proceed to physical site location to enable Start Inspection.</div>`;
+        camStep.style.display = "none";
+      }
+    }
+
+    document.getElementById("btn-start-gps-in").onclick = () => evalStartGps(geo.lat + 0.00015, geo.lng + 0.00015, "SIMULATED");
+    document.getElementById("btn-start-gps-out").onclick = () => evalStartGps(geo.lat + 0.015, geo.lng + 0.008, "SIMULATED");
+    document.getElementById("btn-start-gps-real").onclick = () => {
+      if (!navigator.geolocation) {
+        document.getElementById("start-gps-status").innerHTML = `<div class="alert alert-warn">Geolocation unavailable. Use simulated preset.</div>`;
+        return;
+      }
+      document.getElementById("start-gps-status").textContent = "Acquiring GPS coordinates...";
+      navigator.geolocation.getCurrentPosition(
+        (pos) => evalStartGps(pos.coords.latitude, pos.coords.longitude, "REAL"),
+        (err) => { document.getElementById("start-gps-status").innerHTML = `<div class="alert alert-warn">GPS error: ${esc(err.message)}</div>`; },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    };
+
+    document.getElementById("btn-start-capture-photo").onclick = () => {
+      openCameraModal(
+        `Start Inspection R${revIdx} — ${loc.name}`,
+        `Live camera snap with GPS (${verifiedGps?.lat?.toFixed(4)}, ${verifiedGps?.lng?.toFixed(4)}) & timestamp watermark.`,
+        `${track.toUpperCase()} R${revIdx}: ${loc.name}`,
+        `${insp.tower} - Flat ${insp.flatNo}`,
+        (dataUrl) => {
+          capturedPhoto = dataUrl;
+          document.getElementById("start-photo-preview").innerHTML = `<img src="${dataUrl}" class="thumb-img" />`;
+          document.getElementById("btn-start-lock").style.display = "inline-flex";
+        }
+      );
+    };
+
+    document.getElementById("btn-start-lock").onclick = () => {
+      if (!verifiedGps || !capturedPhoto) return;
+      const nowIso = new Date().toISOString();
+      locSt.activeCycleId = Store.uid("cyc");
+      locSt.activeStartTimestamp = nowIso;
+      locSt.activeStartGps = verifiedGps;
+      locSt.activeStartPhoto = capturedPhoto;
+      insp.locationPhotos[`${track}_${loc.id}`] = { dataUrl: capturedPhoto, timestamp: new Date().toLocaleString() };
+      save();
+      modal.classList.remove("open");
+      render();
+    };
+  }
+
   function openGpsVerificationModal(insp, loc, track, actorLabel) {
     const lp = getLocationProgress(insp, loc, track);
     const modal = document.getElementById("gps-modal");
     const body = document.getElementById("gps-modal-body");
 
     if (actorLabel !== "SITE_REP") {
-      if (!insp.locationPhotos[`${track}_${loc.id}`]) {
-        body.innerHTML = `<div class="alert alert-danger">Please capture the mandatory live photo for <strong>${esc(loc.name)}</strong> first.</div>`;
+      const locSt = Store.getTrackState(insp, loc.id, track);
+      if (!locSt.activeStartTimestamp) {
+        body.innerHTML = `<div class="alert alert-danger">Please click <strong>Start Inspection</strong> first to lock T_start.</div>`;
         modal.classList.add("open");
         return;
       }
@@ -1372,23 +1483,23 @@
       }
     }
 
-    const geo = state.towerGeofences[insp.tower] || { lat: 17.4435, lng: 78.3772, radiusMeters: 250 };
+    const geo = state.towerGeofences[insp.tower] || { lat: 17.4435, lng: 78.3772, radiusMeters: 50 };
     const isQcSending = actorLabel !== "SITE_REP" && lp.no > 0;
     const isQcApproving = actorLabel !== "SITE_REP" && lp.no === 0;
     const btnLabel = isQcSending
-      ? `Send ${lp.no} Anomaly(s) to Site Representative →`
+      ? `Send ${lp.no} Anomaly(s) to Site Representative (Lock T_end) →`
       : isQcApproving
-      ? `Approve "${esc(loc.name)}" (${track.toUpperCase()}) ✓`
+      ? `Approve "${esc(loc.name)}" (${track.toUpperCase()}) & Lock T_end ✓`
       : `Submit Rectifications for "${esc(loc.name)}" to ${track.toUpperCase()} QC →`;
 
     body.innerHTML = `
       <div class="alert alert-info">
-        <strong>Tower Geofence (${esc(insp.tower)}):</strong> <code>${geo.lat}, ${geo.lng}</code> | Radius: <strong>${geo.radiusMeters}m</strong> (75m–500m range)
+        <strong>End Verification — Tower Geofence (${esc(insp.tower)}):</strong> <code>${geo.lat}, ${geo.lng}</code> | Radius: <strong>${geo.radiusMeters}m</strong>
       </div>
-      <div id="gps-result-box" class="muted" style="margin:12px 0;">Verify tower-level GPS location:</div>
+      <div id="gps-result-box" class="muted" style="margin:12px 0;">Verify tower-level GPS location to lock End Timestamp (T_end) &amp; calculate Cycle TAT:</div>
       <div style="display:flex; flex-wrap:wrap; gap:8px;">
         <button class="btn btn-primary" id="btn-gps-real">📡 Check Real GPS Location</button>
-        <button class="btn btn-success btn-sm" id="btn-gps-sim-in">✓ Simulate Inside Tower Geofence (~35m)</button>
+        <button class="btn btn-success btn-sm" id="btn-gps-sim-in">✓ Simulate Inside Geofence (~20m)</button>
         <button class="btn btn-danger btn-sm" id="btn-gps-sim-out">✕ Simulate Outside Geofence (~1.8km)</button>
       </div>
       <div id="gps-submit-confirm" style="margin-top:14px;"></div>
@@ -1407,54 +1518,107 @@
         document.getElementById("btn-final-submit-qa").onclick = () => {
           const locSt = Store.getTrackState(insp, loc.id, track);
           const nowIso = new Date().toISOString();
+          const revIdx = locSt.activeRevisionIndex || 0;
           locSt.gpsVerification = { lat, lng, distanceMeters: dist, withinGeofence: true, timestamp: new Date().toLocaleString(), mode };
 
-          if (isQcSending) {
-            locSt.status = "ANOMALIES_SENT_TO_SITE";
-            locSt.submittedAt = nowIso;
+          if (isQcSending || isQcApproving) {
+            const startMs = locSt.activeStartTimestamp ? new Date(locSt.activeStartTimestamp).getTime() : Date.now() - 60000;
+            const tatSeconds = Math.max(1, Math.round((new Date(nowIso).getTime() - startMs) / 1000));
+            const cycleObj = {
+              cycleId: locSt.activeCycleId || Store.uid("cyc"),
+              locationId: loc.id,
+              locationName: loc.name,
+              revisionIndex: revIdx,
+              track,
+              startTimestamp: locSt.activeStartTimestamp || nowIso,
+              startGps: locSt.activeStartGps || { lat, lng, accuracy: 10, distanceMeters: dist },
+              startPhotoUrl: locSt.activeStartPhoto || null,
+              endTimestamp: nowIso,
+              endGps: { lat, lng, accuracy: 10, distanceMeters: dist },
+              calculatedTatSeconds: tatSeconds,
+              inspectorUserId: actorLabel,
+              status: isQcSending ? "ANOMALIES_SENT_TO_SITE" : "APPROVED"
+            };
+            insp.inspectionCycles = insp.inspectionCycles || [];
+            insp.inspectionCycles.push(cycleObj);
+
+            // Append immutable revisionHistory entries per snag item (NEVER overwrite R0, never duplicate already-closed snags)
             getLocPoints(loc).forEach(({ pt }) => {
               const r = insp.responses[Store.getRespKey(track, pt.id)];
-              if (r && r.value === "NO") {
-                r.hadAnomaly = true;
-                if (!r.issueDate) r.issueDate = nowIso;
-                r.siteRectified = false;
+              if (!r) return;
+              const alreadyClosedEarlier = r.qaStatus === "APPROVED" && r.closedAtRevision !== undefined && revIdx > r.closedAtRevision;
+              if (alreadyClosedEarlier) return;
+              const isSnagOrHistory = r.value === "NO" || r.hadAnomaly || r.value === "NA";
+              if (isSnagOrHistory) {
+                r.revisionHistory = r.revisionHistory || [];
+                if (!r.revisionHistory.some((h) => h.revision === revIdx)) {
+                  const statusLabel = r.value === "NO" ? (revIdx === 0 ? "Rejected (NO)" : "Not Complied (NO)") : r.value === "NA" ? "Closed (N/A)" : "Closed (YES)";
+                  const photoUrl = r.value === "NO" ? r.photos?.[r.photos.length - 1]?.dataUrl : r.siteRectificationPhotos?.[r.siteRectificationPhotos.length - 1]?.dataUrl;
+                  r.revisionHistory.push({
+                    revision: revIdx,
+                    cycleId: cycleObj.cycleId,
+                    startTimestamp: cycleObj.startTimestamp,
+                    endTimestamp: cycleObj.endTimestamp,
+                    tatSeconds,
+                    status: statusLabel,
+                    inspector: actorLabel,
+                    comment: r.value === "NO" ? (r.qaReinspectNote || r.comment) : (r.siteRectificationComment || r.qaReinspectNote || "Closed"),
+                    photoDataUrl: photoUrl || null
+                  });
+                }
+                if (r.value === "YES" || r.value === "NA") {
+                  r.qaStatus = "APPROVED";
+                  r.closedAtRevision = revIdx;
+                  if (!r.closureDate) r.closureDate = nowIso;
+                }
               }
             });
-            insp.qaHistory.push({
-              action: "ANOMALIES_SENT_TO_SITE",
-              by: actorLabel,
-              at: new Date().toLocaleString(),
-              note: `[${track.toUpperCase()} - ${loc.name}] Sent ${lp.no} anomaly(s) to Site Rep.`
-            });
-          } else if (isQcApproving) {
-            locSt.status = "APPROVED";
-            locSt.approvedAt = nowIso;
-            getLocPoints(loc).forEach(({ pt }) => {
-              const r = insp.responses[Store.getRespKey(track, pt.id)];
-              if (r) {
-                r.qaStatus = "APPROVED";
-                if (!r.closureDate && (r.hadAnomaly || r.value === "NA")) r.closureDate = nowIso;
+
+            if (isQcSending) {
+              locSt.status = "ANOMALIES_SENT_TO_SITE";
+              locSt.submittedAt = nowIso;
+              locSt.activeRevisionIndex = revIdx + 1; // Re-arm for R_n+1
+              getLocPoints(loc).forEach(({ pt }) => {
+                const r = insp.responses[Store.getRespKey(track, pt.id)];
+                if (r && r.value === "NO") {
+                  r.hadAnomaly = true;
+                  r.revision = revIdx;
+                  if (!r.issueDate) r.issueDate = cycleObj.startTimestamp;
+                  r.siteRectified = false;
+                }
+              });
+            } else {
+              locSt.status = "APPROVED";
+              locSt.approvedAt = nowIso;
+              getLocPoints(loc).forEach(({ pt }) => {
+                const r = insp.responses[Store.getRespKey(track, pt.id)];
+                if (r) {
+                  r.qaStatus = "APPROVED";
+                  if (!r.closureDate && (r.hadAnomaly || r.value === "NA")) r.closureDate = nowIso;
+                }
+              });
+              if (Store.isFlatFullyApproved(insp, getUnitChecklist(insp.unitType))) {
+                insp.completionDate = nowIso.slice(0, 10);
               }
-            });
-            if (Store.isFlatFullyApproved(insp, getUnitChecklist(insp.unitType))) {
-              insp.completionDate = nowIso.slice(0, 10);
             }
-            insp.qaHistory.push({
-              action: "LOCATION_APPROVED",
-              by: actorLabel,
-              at: new Date().toLocaleString(),
-              note: `[${track.toUpperCase()} - ${loc.name}] Approved.`
-            });
+
+            // Clear active timer state after cycle closes
+            locSt.activeCycleId = null;
+            locSt.activeStartTimestamp = null;
+            locSt.activeStartGps = null;
+            locSt.activeStartPhoto = null;
           } else {
+            // Site Rep submitting rectifications
             locSt.status = "RECTIFIED_FOR_QA";
             locSt.submittedAt = nowIso;
-            insp.qaHistory.push({
-              action: "RECTIFIED_FOR_QA",
-              by: "Site Representative",
-              at: new Date().toLocaleString(),
-              note: `[${track.toUpperCase()} - ${loc.name}] Rectifications submitted.`
+            getLocPoints(loc).forEach(({ pt }) => {
+              const r = insp.responses[Store.getRespKey(track, pt.id)];
+              if (r && r.value === "NO" && r.siteRectified) {
+                r.revision = revIdx;
+              }
             });
           }
+
           save();
           modal.classList.remove("open");
           render();
@@ -1517,9 +1681,9 @@
               <tr>
                 <th>Project &amp; Unit</th>
                 <th>Tower / Floor / Flat</th>
-                <th>Civil QC</th>
-                <th>MEP QC</th>
-                <th>Exports</th>
+                <th>Civil QC &amp; TAT</th>
+                <th>MEP QC &amp; TAT</th>
+                <th>Final TAT &amp; Exports</th>
               </tr>
             </thead>
             <tbody>
@@ -1529,18 +1693,33 @@
                   : visibleInspections
                       .map((i) => {
                         const s = getInspectionStats(i);
+                        const tots = Store.computeOverallTats(i, getUnitChecklist(i.unitType));
                         const ready = s.bothApprovedLocs === s.totalLocs && s.totalLocs > 0;
                         return `
                           <tr>
                             <td><strong>${esc(i.project)}</strong><div class="muted">${esc(i.unitType)}</div></td>
                             <td><strong>${esc(i.tower)}</strong> • ${esc(i.floor)} • Flat ${esc(i.flatNo)}</td>
-                            <td><span class="status-pill ${s.civil.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.civil.locsApproved}/${s.totalLocs} Locs</span></td>
-                            <td><span class="status-pill ${s.mep.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.mep.locsApproved}/${s.totalLocs} Locs</span></td>
+                            <td>
+                              <span class="status-pill ${s.civil.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.civil.locsApproved}/${s.totalLocs} Locs</span>
+                              <div class="muted" style="font-size:11px;">Overall TAT: ${Store.formatDurationSec(tots.overallCivilSec)}</div>
+                            </td>
+                            <td>
+                              <span class="status-pill ${s.mep.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.mep.locsApproved}/${s.totalLocs} Locs</span>
+                              <div class="muted" style="font-size:11px;">Overall TAT: ${Store.formatDurationSec(tots.overallMepSec)}</div>
+                            </td>
                             <td style="white-space:nowrap;">
                               ${
                                 ready
-                                  ? `<button class="btn btn-primary btn-sm" data-pdf-insp="${esc(i.id)}">📄 Tabular PDF</button>
-                                     <button class="btn btn-success btn-sm" data-xls-insp="${esc(i.id)}">📊 Export Excel</button>`
+                                  ? `<div class="muted" style="font-size:11px; margin-bottom:4px;">Final Unit TAT: <strong>${Store.formatDurationSec(tots.finalUnitSec)}</strong> ${
+                                      i.towerInChargeApprovedAt ? "✓ Signed Off" : "(Pending Final Sign-Off)"
+                                    }</div>
+                                     ${
+                                       !i.towerInChargeApprovedAt
+                                         ? `<button class="btn btn-warning btn-sm" data-tic-approve="${esc(i.id)}">✓ Final Approve Unit</button> `
+                                         : ""
+                                     }
+                                     <button class="btn btn-primary btn-sm" data-pdf-insp="${esc(i.id)}">📄 Multi-Rev PDF</button>
+                                     <button class="btn btn-success btn-sm" data-xls-insp="${esc(i.id)}">📊 Export Excel (+Rev Logs)</button>`
                                   : `<span class="muted">Unlocks when Civil &amp; MEP approve all ${s.totalLocs} locs</span>`
                               }
                             </td>
@@ -1560,6 +1739,24 @@
     document.getElementById("tic-trade-filter").onchange = (e) => {
       ui.ticTradeFilter = e.target.value;
     };
+
+    document.querySelectorAll("[data-tic-approve]").forEach((btn) => {
+      btn.onclick = () => {
+        const insp = state.inspections.find((i) => i.id === btn.dataset.ticApprove);
+        if (insp) {
+          insp.towerInChargeApprovedAt = new Date().toISOString();
+          insp.towerInChargeApprovedBy = "Tower-In-Charge";
+          insp.qaHistory.push({
+            action: "TOWER_INCHARGE_APPROVED",
+            by: "Tower-In-Charge",
+            at: new Date().toLocaleString(),
+            note: `Final Unit Sign-Off completed for ${insp.tower} - Flat ${insp.flatNo}.`
+          });
+          save();
+          render();
+        }
+      };
+    });
 
     document.querySelectorAll("[data-pdf-insp]").forEach((btn) => {
       btn.onclick = () => {
@@ -1593,27 +1790,52 @@
   function exportTradeWiseExcel(insp, tradeFilter) {
     const unitChecklist = getUnitChecklist(insp.unitType);
     const rows = [];
+    const revLogRows = [];
+
     ["civil", "mep"].forEach((track) => {
       const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
       unitChecklist.forEach((loc) => {
         getLocPoints(loc).forEach(({ item, pt }) => {
           const r = insp.responses[Store.getRespKey(track, pt.id)];
           if (!r) return;
-          const isSnag = r.hadAnomaly || r.value === "NO" || r.value === "NA" || r.siteRectified || (r.photos && r.photos.length > 0);
+          const isSnag = r.hadAnomaly || r.value === "NO" || r.value === "NA" || r.siteRectified || (r.revisionHistory && r.revisionHistory.length > 0);
           if (!isSnag) return;
           const param = pt.parameter || item.name;
           if (tradeFilter !== "ALL" && param !== tradeFilter) return;
+
+          const hist = Array.isArray(r.revisionHistory) && r.revisionHistory.length > 0 ? r.revisionHistory : [];
+          const workSec = hist.reduce((s, h) => s + (Number(h.tatSeconds) || 0), 0);
+          const spanSec = r.issueDate && r.closureDate ? Math.max(0, Math.round((new Date(r.closureDate) - new Date(r.issueDate)) / 1000)) : null;
+
           rows.push({
             location: loc.name,
             parameter: `${param} (${pt.defectCategory || "-"})`,
             desc: `#${pt.sno} ${pt.text} | QC: ${r.comment || "-"} | Site: ${r.siteRectificationComment || "-"}`,
             issuedBy: r.issuedBy || trackLabel,
-            issueDate: r.issueDate ? r.issueDate.slice(0, 10) : "-",
+            issueDate: r.issueDate ? r.issueDate.replace("T", " ").slice(0, 16) : "-",
             anomalyPhoto: r.photos?.length ? `Captured (${r.photos.length})` : "None",
             rectPhoto: r.siteRectificationPhotos?.length ? `Captured (${r.siteRectificationPhotos.length})` : (r.siteRectificationStatus || "None"),
             revCount: `R${r.revision || 0}`,
-            closureDate: r.closureDate ? r.closureDate.slice(0, 10) : "Open",
-            tat: formatTat(r.issueDate, r.closureDate)
+            closureDate: r.closureDate ? r.closureDate.replace("T", " ").slice(0, 16) : "Open",
+            tat: `Work: ${Store.formatDurationSec(workSec)} | Total: ${spanSec !== null ? Store.formatDurationSec(spanSec) : "Open"}`
+          });
+
+          hist.forEach((h) => {
+            revLogRows.push({
+              cycleId: h.cycleId || "-",
+              rev: `R${h.revision}`,
+              flat: `${insp.tower} / ${insp.floor} / Flat ${insp.flatNo}`,
+              location: loc.name,
+              track: trackLabel,
+              snagId: `#${pt.sno}`,
+              param,
+              startTs: h.startTimestamp ? h.startTimestamp.replace("T", " ").slice(0, 19) : "-",
+              endTs: h.endTimestamp ? h.endTimestamp.replace("T", " ").slice(0, 19) : "-",
+              cycleTat: Store.formatDurationSec(h.tatSeconds),
+              status: h.status,
+              inspector: h.inspector || trackLabel,
+              comment: h.comment || "-"
+            });
           });
         });
       });
@@ -1636,11 +1858,31 @@
       )
       .join("");
 
+    const revRowsHtml = revLogRows
+      .map(
+        (l) => `<tr>
+          <td>${esc(l.cycleId)}</td>
+          <td>${esc(l.rev)}</td>
+          <td>${esc(l.flat)}</td>
+          <td>${esc(l.location)}</td>
+          <td>${esc(l.track)}</td>
+          <td>${esc(l.snagId)}</td>
+          <td>${esc(l.param)}</td>
+          <td>${esc(l.startTs)}</td>
+          <td>${esc(l.endTs)}</td>
+          <td>${esc(l.cycleTat)}</td>
+          <td>${esc(l.status)}</td>
+          <td>${esc(l.inspector)}</td>
+          <td>${esc(l.comment)}</td>
+        </tr>`
+      )
+      .join("");
+
     const htmlDoc = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
       <head><meta charset="UTF-8" /></head>
       <body>
-        <h3>AURO REALTY — Trade-Wise Snag Export (${esc(insp.project)} | ${esc(insp.tower)} | ${esc(insp.floor)} | Flat ${esc(insp.flatNo)} | Trade: ${esc(tradeFilter)})</h3>
+        <h3>AURO REALTY — Trade-Wise Snag Summary (${esc(insp.project)} | ${esc(insp.tower)} | ${esc(insp.floor)} | Flat ${esc(insp.flatNo)} | Trade: ${esc(tradeFilter)})</h3>
         <table border="1" cellpadding="5" cellspacing="0">
           <tr style="background:#1e3a8a; color:#ffffff; font-weight:bold;">
             <th>Location</th>
@@ -1655,6 +1897,26 @@
             <th>Turnaround Time (TAT)</th>
           </tr>
           ${tableRows || `<tr><td colspan="10">No snags matching filter "${esc(tradeFilter)}".</td></tr>`}
+        </table>
+        <br/><br/>
+        <h3>Inspection_Revision_Logs (Normalized Audit History: R0, R1, ... Rn)</h3>
+        <table border="1" cellpadding="5" cellspacing="0">
+          <tr style="background:#0f172a; color:#ffffff; font-weight:bold;">
+            <th>Cycle ID</th>
+            <th>Revision</th>
+            <th>Flat</th>
+            <th>Location</th>
+            <th>Track</th>
+            <th>Snag ID</th>
+            <th>Parameter</th>
+            <th>Start Timestamp</th>
+            <th>End Timestamp</th>
+            <th>Cycle TAT</th>
+            <th>Status</th>
+            <th>Inspector</th>
+            <th>Comments</th>
+          </tr>
+          ${revRowsHtml || `<tr><td colspan="13">No revision cycles recorded yet.</td></tr>`}
         </table>
       </body>
       </html>
@@ -1796,7 +2058,7 @@
           <button class="tab-btn ${ui.adminTab === "locations" ? "active" : ""}" data-admin-tab="locations">Add Room / Area Folders (QH Approval)</button>
           <button class="tab-btn ${ui.adminTab === "points" ? "active" : ""}" data-admin-tab="points">Add Checklist Points (QH Approval)</button>
           <button class="tab-btn ${ui.adminTab === "roles" ? "active" : ""}" data-admin-tab="roles">Roles &amp; Towers</button>
-          <button class="tab-btn ${ui.adminTab === "geofence" ? "active" : ""}" data-admin-tab="geofence">Tower Geofence (75m–500m)</button>
+          <button class="tab-btn ${ui.adminTab === "geofence" ? "active" : ""}" data-admin-tab="geofence">Tower Geofence (50m–500m)</button>
         </div>
         <div id="admin-tab-content"></div>
       </div>
@@ -1949,19 +2211,19 @@
       });
     } else if (ui.adminTab === "geofence") {
       content.innerHTML = `
-        <div class="alert alert-info">Tower-level GPS geofencing (radius between <strong>75m and 500m</strong>).</div>
+        <div class="alert alert-info">Tower-level GPS geofencing (radius between <strong>50m and 500m</strong>).</div>
         <table>
-          <thead><tr><th>Tower</th><th>Latitude</th><th>Longitude</th><th>Radius (75–500m)</th><th>Save</th></tr></thead>
+          <thead><tr><th>Tower</th><th>Latitude</th><th>Longitude</th><th>Radius (50–500m)</th><th>Save</th></tr></thead>
           <tbody>
             ${state.towers
               .map((t) => {
-                const g = state.towerGeofences[t] || { lat: 17.4435, lng: 78.3772, radiusMeters: 250 };
+                const g = state.towerGeofences[t] || { lat: 17.4435, lng: 78.3772, radiusMeters: 50 };
                 return `
                   <tr>
                     <td><strong>${esc(t)}</strong></td>
                     <td><input type="number" step="0.0001" id="geo-lat-${esc(t)}" value="${esc(g.lat)}" /></td>
                     <td><input type="number" step="0.0001" id="geo-lng-${esc(t)}" value="${esc(g.lng)}" /></td>
-                    <td><input type="number" min="75" max="500" id="geo-rad-${esc(t)}" value="${esc(g.radiusMeters)}" /></td>
+                    <td><input type="number" min="50" max="500" id="geo-rad-${esc(t)}" value="${esc(g.radiusMeters)}" /></td>
                     <td><button class="btn btn-primary btn-sm" data-save-tgeo="${esc(t)}">Save</button></td>
                   </tr>
                 `;
@@ -1973,7 +2235,7 @@
       content.querySelectorAll("[data-save-tgeo]").forEach((btn) => {
         btn.onclick = () => {
           const t = btn.dataset.saveTgeo;
-          const rad = Math.min(500, Math.max(75, Number(document.getElementById(`geo-rad-${t}`).value) || 250));
+          const rad = Math.min(500, Math.max(50, Number(document.getElementById(`geo-rad-${t}`).value) || 50));
           state.towerGeofences[t] = {
             lat: Number(document.getElementById(`geo-lat-${t}`).value) || 17.4435,
             lng: Number(document.getElementById(`geo-lng-${t}`).value) || 78.3772,
@@ -2070,14 +2332,15 @@
               ${state.inspections
                 .map((i) => {
                   const s = getInspectionStats(i);
+                  const tots = Store.computeOverallTats(i, getUnitChecklist(i.unitType));
                   return `
                     <tr>
                       <td><strong>${esc(i.project)}</strong> (${esc(i.unitType)})</td>
                       <td>${esc(i.tower)} • ${esc(i.floor)} • Flat ${esc(i.flatNo)}</td>
                       <td><span class="status-pill ${i.siteDeclared ? "status-APPROVED" : "status-PENDING"}">${i.siteDeclared ? "Declared" : "Pending"}</span></td>
-                      <td>${s.civil.locsApproved}/${s.totalLocs} Approved</td>
-                      <td>${s.mep.locsApproved}/${s.totalLocs} Approved</td>
-                      <td>Civil: ${s.civil.no} | MEP: ${s.mep.no}</td>
+                      <td>${s.civil.locsApproved}/${s.totalLocs} Approved <div class="muted" style="font-size:11px;">TAT: ${Store.formatDurationSec(tots.overallCivilSec)}</div></td>
+                      <td>${s.mep.locsApproved}/${s.totalLocs} Approved <div class="muted" style="font-size:11px;">TAT: ${Store.formatDurationSec(tots.overallMepSec)}</div></td>
+                      <td>Civil: ${s.civil.no} | MEP: ${s.mep.no} <div class="muted" style="font-size:11px;">Final TAT: ${Store.formatDurationSec(tots.finalUnitSec)}</div></td>
                     </tr>
                   `;
                 })
@@ -2105,6 +2368,7 @@
       const custom = state.roles.find((r) => r.id === roleId);
       root.innerHTML = `<div class="card"><h2 class="card-title">${esc(custom?.name || "Custom Role")}</h2><p class="muted">${esc(custom?.description || "")}</p></div>`;
     }
+    startLiveTimerTick();
   }
 
   render();
