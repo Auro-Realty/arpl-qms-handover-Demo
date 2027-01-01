@@ -6,13 +6,14 @@
   let ui = {
     selectedLocId: "",
     showQuestionnaire: false,
+    addingConcern: false,
+    pendingConcernPtId: "",
     paramFilter: "ALL",
     defectFilter: "ALL",
-    siteFilter: "ALL", // ALL | RETURNED
     qaSelectedInspId: null,
-    qaSelectedLocId: "",
-    qaFilter: "NO", // NO | RETURNED | YES | NA | ALL
-    adminTab: "locations", // locations | items | points | roles | geofence
+    siteLocId: "",
+    ticTradeFilter: "ALL",
+    adminTab: "locations", // locations | points | roles | geofence
     adminUnitType: "3 BHK",
     adminLocId: "",
     adminItemId: "",
@@ -20,7 +21,8 @@
     cameraStream: null,
     cameraLabel: "",
     cameraSublabel: "",
-    qaReturnTarget: null
+    sigHasStroke: false,
+    sigDataUrl: null
   };
 
   function save() {
@@ -56,14 +58,6 @@
     return list;
   }
 
-  function getFlatPoints(insp) {
-    const list = [];
-    getUnitChecklist(insp.unitType).forEach((loc) => {
-      list.push(...getLocPoints(loc));
-    });
-    return list;
-  }
-
   function isPointValidFilled(resp) {
     if (!resp || !resp.value) return false;
     if (resp.value === "NO") {
@@ -72,57 +66,66 @@
     return true;
   }
 
-  function getLocationProgress(insp, loc) {
-    let total = 0, filled = 0, yes = 0, no = 0, na = 0, qaApproved = 0, qaReturned = 0;
+  function getLocationProgress(insp, loc, track) {
+    let total = 0, filled = 0, yes = 0, no = 0, na = 0;
     (loc?.items || []).forEach((item) => {
       (item.points || []).forEach((pt) => {
         total++;
-        const r = insp.responses[pt.id];
+        const r = insp.responses[Store.getRespKey(track, pt.id)];
         if (isPointValidFilled(r)) filled++;
         if (r?.value === "YES") yes++;
         if (r?.value === "NO") no++;
         if (r?.value === "NA") na++;
-        if (r?.qaStatus === "APPROVED") qaApproved++;
-        if (r?.qaStatus === "RETURNED") qaReturned++;
       });
     });
-    return { total, filled, yes, no, na, qaApproved, qaReturned, complete: total > 0 && filled === total };
+    return { total, filled, yes, no, na, complete: total > 0 && filled === total };
   }
 
-  function getInspectionStats(insp) {
+  function getTrackStats(insp, track) {
     const unitLocs = getUnitChecklist(insp.unitType);
-    let total = 0, filled = 0, yes = 0, no = 0, na = 0, qaApproved = 0, qaReturned = 0;
-    let locsApproved = 0, locsSubmitted = 0, locsReturned = 0;
-
+    let total = 0, filled = 0, yes = 0, no = 0, na = 0, locsApproved = 0;
     unitLocs.forEach((loc) => {
-      const st = Store.getLocationState(insp, loc.id).status;
-      if (st === "APPROVED") locsApproved++;
-      if (st === "SUBMITTED_TO_QA") locsSubmitted++;
-      if (st === "RETURNED_TO_SITE") locsReturned++;
-      const lp = getLocationProgress(insp, loc);
+      if (Store.getTrackState(insp, loc.id, track).status === "APPROVED") locsApproved++;
+      const lp = getLocationProgress(insp, loc, track);
       total += lp.total;
       filled += lp.filled;
       yes += lp.yes;
       no += lp.no;
       na += lp.na;
-      qaApproved += lp.qaApproved;
-      qaReturned += lp.qaReturned;
     });
+    return { total, filled, yes, no, na, locsApproved, totalLocs: unitLocs.length };
+  }
 
+  function getInspectionStats(insp) {
+    const civil = getTrackStats(insp, "civil");
+    const mep = getTrackStats(insp, "mep");
     return {
-      total, filled, yes, no, na, qaApproved, qaReturned,
-      totalLocs: unitLocs.length,
-      locsApproved, locsSubmitted, locsReturned
+      civil,
+      mep,
+      totalLocs: civil.totalLocs,
+      bothApprovedLocs: getUnitChecklist(insp.unitType).filter(
+        (l) => Store.getTrackState(insp, l.id, "civil").status === "APPROVED" && Store.getTrackState(insp, l.id, "mep").status === "APPROVED"
+      ).length
     };
   }
 
-  // ================= CAMERA MODAL =================
+  function formatTat(issueIso, closeIso) {
+    if (!issueIso || !closeIso) return "-";
+    const d1 = new Date(issueIso);
+    const d2 = new Date(closeIso);
+    if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return "-";
+    const hrs = Math.max(0, Math.round((d2 - d1) / 3600000));
+    if (hrs < 24) return `${hrs}h`;
+    return `${(hrs / 24).toFixed(1)}d`;
+  }
+
+  // ================= LIVE CAMERA MODAL (NO GALLERY UPLOAD) =================
   function openCameraModal(title, desc, simLabel, simSublabel, onCapture) {
     ui.cameraCallback = onCapture;
     ui.cameraLabel = simLabel;
     ui.cameraSublabel = simSublabel;
     document.getElementById("camera-modal-title").textContent = title;
-    document.getElementById("camera-modal-desc").textContent = desc;
+    document.getElementById("camera-modal-desc").textContent = desc + " (Live Camera Capture only — gallery uploads disabled)";
     const errEl = document.getElementById("camera-error");
     const videoEl = document.getElementById("camera-video");
     const captureBtn = document.getElementById("camera-capture-btn");
@@ -140,11 +143,11 @@
           captureBtn.disabled = false;
         })
         .catch(() => {
-          errEl.textContent = "Live webcam unavailable or permission denied in this browser. Use 'Simulate Live Photo (Demo)' below to capture a timestamped live photo.";
+          errEl.textContent = "Live webcam unavailable in this browser. Use 'Simulate Live Photo (Demo)' to capture a timestamped live camera frame.";
           errEl.style.display = "block";
         });
     } else {
-      errEl.textContent = "Camera API unavailable in this context. Use 'Simulate Live Photo (Demo)' below.";
+      errEl.textContent = "Camera API unavailable. Use 'Simulate Live Photo (Demo)' below.";
       errEl.style.display = "block";
     }
   }
@@ -168,8 +171,8 @@
     canvas.height = video.videoHeight || 220;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "rgba(15,23,42,0.7)";
-    ctx.fillRect(10, canvas.height - 30, 260, 20);
+    ctx.fillStyle = "rgba(15,23,42,0.75)";
+    ctx.fillRect(10, canvas.height - 30, 270, 20);
     ctx.fillStyle = "#38bdf8";
     ctx.font = "10px monospace";
     ctx.fillText(`LIVE | ${new Date().toLocaleString()}`, 14, canvas.height - 16);
@@ -199,31 +202,30 @@
   // ================= TOPBAR & ROLE SWITCHER =================
   function renderTopbar() {
     const switcher = document.getElementById("role-switcher");
-    let qaTriggerCount = 0;
-    let siteActionCount = 0;
+    let civilBadge = 0, mepBadge = 0, siteBadge = 0;
+
     state.inspections.forEach((insp) => {
       if (!insp.siteDeclared) {
-        siteActionCount++;
+        siteBadge++;
       } else {
         const locs = getUnitChecklist(insp.unitType);
-        const hasPendingQa = locs.some((loc) => {
-          const st = Store.getLocationState(insp, loc.id).status;
-          return st === "DRAFT" || st === "RECTIFIED_FOR_QA";
-        });
-        if (hasPendingQa) qaTriggerCount++;
-        locs.forEach((loc) => {
-          if (Store.getLocationState(insp, loc.id).status === "ANOMALIES_SENT_TO_SITE") siteActionCount++;
+        if (locs.some((l) => ["DRAFT", "RECTIFIED_FOR_QA"].includes(Store.getTrackState(insp, l.id, "civil").status))) civilBadge++;
+        if (locs.some((l) => ["DRAFT", "RECTIFIED_FOR_QA"].includes(Store.getTrackState(insp, l.id, "mep").status))) mepBadge++;
+        locs.forEach((l) => {
+          if (Store.getTrackState(insp, l.id, "civil").status === "ANOMALIES_SENT_TO_SITE") siteBadge++;
+          if (Store.getTrackState(insp, l.id, "mep").status === "ANOMALIES_SENT_TO_SITE") siteBadge++;
         });
       }
     });
-    const qhPendingCount = state.changeRequests.filter((r) => r.status === "PENDING").length;
+    const qhPending = state.changeRequests.filter((r) => r.status === "PENDING").length;
 
     switcher.innerHTML = state.roles
       .map((r) => {
         let badge = "";
-        if (r.id === "quality_rep" && qaTriggerCount > 0) badge = `<span class="badge-count">${qaTriggerCount}</span>`;
-        if (r.id === "quality_head" && qhPendingCount > 0) badge = `<span class="badge-count">${qhPendingCount}</span>`;
-        if (r.id === "site_rep" && siteActionCount > 0) badge = `<span class="badge-count">${siteActionCount}</span>`;
+        if (r.id === "site_rep" && siteBadge > 0) badge = `<span class="badge-count">${siteBadge}</span>`;
+        if (r.id === "civil_qc" && civilBadge > 0) badge = `<span class="badge-count">${civilBadge}</span>`;
+        if (r.id === "mep_qc" && mepBadge > 0) badge = `<span class="badge-count">${mepBadge}</span>`;
+        if (r.id === "quality_head" && qhPending > 0) badge = `<span class="badge-count">${qhPending}</span>`;
         return `<button class="role-btn ${state.activeRoleId === r.id ? "active" : ""}" data-role-id="${esc(r.id)}">${esc(r.name)}${badge}</button>`;
       })
       .join("");
@@ -231,6 +233,10 @@
     switcher.querySelectorAll(".role-btn").forEach((btn) => {
       btn.onclick = () => {
         state.activeRoleId = btn.dataset.roleId;
+        ui.selectedLocId = "";
+        ui.showQuestionnaire = false;
+        ui.addingConcern = false;
+        ui.pendingConcernPtId = "";
         save();
         render();
       };
@@ -245,96 +251,564 @@
       ui.addingConcern = false;
       ui.pendingConcernPtId = "";
       ui.qaSelectedInspId = null;
-      ui.qaSelectedLocId = "";
+      ui.siteLocId = "";
+      ui.sigHasStroke = false;
+      ui.sigDataUrl = null;
       render();
     }
   };
 
-  // ================= 1. QUALITY REPRESENTATIVE VIEW (INSPECTS DECLARED FLATS) =================
-  function renderQualityRep(root) {
+  // ================= 1. SITE REPRESENTATIVE VIEW (5-LEVEL HIERARCHY + SIGNATURE PAD + RECTIFICATION) =================
+  function renderSiteRep(root) {
+    const insp = getActiveInspection();
+    if (!insp) return;
+    const unitChecklist = getUnitChecklist(insp.unitType);
+    const stats = getInspectionStats(insp);
+
+    const floorFlats = state.flatsByFloor[insp.floor] || ["1401", "1402", "1403", "1404"];
+    if (!floorFlats.includes(insp.flatNo)) floorFlats.unshift(insp.flatNo);
+
+    // Collect locations with anomalies in EITHER Civil or MEP track
+    const anomalyEntries = [];
+    if (insp.siteDeclared) {
+      unitChecklist.forEach((loc) => {
+        ["civil", "mep"].forEach((track) => {
+          const st = Store.getTrackState(insp, loc.id, track).status;
+          if (st === "ANOMALIES_SENT_TO_SITE" || st === "RECTIFIED_FOR_QA" || st === "APPROVED") {
+            const hasSnags = getLocPoints(loc).some(({ pt }) => {
+              const r = insp.responses[Store.getRespKey(track, pt.id)];
+              return r && (r.value === "NO" || r.hadAnomaly || r.siteRectified);
+            });
+            if (st === "ANOMALIES_SENT_TO_SITE" || hasSnags) {
+              anomalyEntries.push({ key: `${track}_${loc.id}`, track, loc, status: st });
+            }
+          }
+        });
+      });
+    }
+
+    if (!ui.siteLocId || !anomalyEntries.find((e) => e.key === ui.siteLocId)) {
+      const pending = anomalyEntries.find((e) => e.status === "ANOMALIES_SENT_TO_SITE");
+      ui.siteLocId = pending?.key || anomalyEntries[0]?.key || "";
+    }
+    const activeEntry = anomalyEntries.find((e) => e.key === ui.siteLocId) || null;
+
+    let html = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Site Representative — Declaration &amp; Anomaly Rectification</h2>
+            <div class="muted">Select 5-level location hierarchy, sign digitally to trigger Civil QC &amp; MEP QC in parallel, and rectify raised snags.</div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <select id="site-insp-select" style="width:auto; min-width:260px;">
+              ${state.inspections
+                .map((i) => {
+                  const s = getInspectionStats(i);
+                  return `<option value="${esc(i.id)}" ${i.id === insp.id ? "selected" : ""}>${esc(i.tower)} | ${esc(i.floor)} | Flat ${esc(
+                    i.flatNo
+                  )} (${esc(i.unitType)}) [${i.siteDeclared ? `C:${s.civil.locsApproved}/${s.totalLocs} M:${s.mep.locsApproved}/${s.totalLocs}` : "Pending Declaration"}]</option>`;
+                })
+                .join("")}
+            </select>
+            <button class="btn btn-outline btn-sm" id="btn-new-insp">+ New Flat Inspection</button>
+          </div>
+        </div>
+
+        <div class="grid-4" style="grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));">
+          <div>
+            <label class="field-label">1. Project <span class="req-star">*</span></label>
+            <select id="hdr-project" ${insp.siteDeclared ? "disabled" : ""}>
+              ${state.projects.map((p) => `<option value="${esc(p)}" ${insp.project === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">2. Unit Type <span class="req-star">*</span></label>
+            <select id="hdr-unittype" ${insp.siteDeclared ? "disabled" : ""}>
+              <option value="3 BHK" ${insp.unitType === "3 BHK" ? "selected" : ""}>3 BHK (${getUnitChecklist("3 BHK").length} Rooms)</option>
+              <option value="4 BHK" ${insp.unitType === "4 BHK" ? "selected" : ""}>4 BHK (${getUnitChecklist("4 BHK").length} Rooms)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">3. Tower <span class="req-star">*</span></label>
+            <select id="hdr-tower" ${insp.siteDeclared ? "disabled" : ""}>
+              ${state.towers.map((t) => `<option value="${esc(t)}" ${insp.tower === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">4. Floor <span class="req-star">*</span></label>
+            <select id="hdr-floor" ${insp.siteDeclared ? "disabled" : ""}>
+              ${state.floors.map((f) => `<option value="${esc(f)}" ${insp.floor === f ? "selected" : ""}>${esc(f)}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">5. Flat Number <span class="req-star">*</span></label>
+            <select id="hdr-flat" ${insp.siteDeclared ? "disabled" : ""}>
+              ${floorFlats.map((fl) => `<option value="${esc(fl)}" ${insp.flatNo === fl ? "selected" : ""}>Flat ${esc(fl)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!insp.siteDeclared) {
+      html += `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Initiator Declaration &amp; Digital Sign-Off</h3>
+            <span class="status-pill status-PENDING">Triggers Civil QC + MEP QC in Parallel</span>
+          </div>
+          <div class="alert alert-info">
+            "All civil, finishing, and MEP works for <strong>${esc(insp.project)} → ${esc(insp.unitType)} → ${esc(insp.tower)} → ${esc(
+        insp.floor
+      )} → Flat ${esc(insp.flatNo)}</strong> are completed. I declare and submit this unit for parallel Civil &amp; MEP Quality Inspection."
+          </div>
+          <div class="grid-2" style="margin-bottom:14px;">
+            <div>
+              <label class="field-label">Site Representative Name <span class="req-star">*</span></label>
+              <input type="text" id="decl-name" placeholder="Enter your full name..." />
+              <label class="field-label" style="margin-top:10px;">Digital Signature Pad <span class="req-star">*</span></label>
+              <div class="sig-pad-wrap">
+                <canvas id="sig-canvas" class="sig-pad" width="460" height="130"></canvas>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+                  <span class="muted" style="font-size:11px;">Sign above using mouse or touch</span>
+                  <button class="btn btn-outline btn-sm" id="btn-clear-sig" type="button">Clear Signature</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Initiator Remarks (Optional — e.g., planned exclusions like gas/water meters or VDP)</label>
+              <textarea id="decl-remarks" rows="6" placeholder="Optional: Note any planned exclusions (e.g., Gas meter / Video Door Phone to be fixed upon customer arrival)..."></textarea>
+            </div>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:8px; font-size:14px; font-weight:600; margin-bottom:14px; cursor:pointer;">
+            <input type="checkbox" id="decl-checkbox" />
+            I declare that all work is complete and submit for parallel Civil &amp; MEP QC inspection. <span class="req-star">*</span>
+          </label>
+          <div>
+            <button class="btn btn-primary" id="btn-declare-submit">✍ Sign &amp; Trigger Civil + MEP QC</button>
+          </div>
+        </div>
+      `;
+    } else {
+      html += `
+        <div class="alert alert-success" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            ✓ <strong>Declared &amp; Signed</strong> by <strong>${esc(insp.siteDeclaration?.signatureName)}</strong> on ${esc(
+        new Date(insp.siteDeclaration?.declaredAt).toLocaleString()
+      )}.
+            ${insp.siteDeclaration?.remarks ? `<div class="muted">Remarks: ${esc(insp.siteDeclaration.remarks)}</div>` : ""}
+            <div>Parallel QC Progress — <strong>Civil QC:</strong> ${stats.civil.locsApproved}/${stats.totalLocs} Locs | <strong>MEP QC:</strong> ${stats.mep.locsApproved}/${stats.totalLocs} Locs</div>
+          </div>
+          ${
+            insp.siteDeclaration?.signatureDataUrl
+              ? `<img src="${insp.siteDeclaration.signatureDataUrl}" style="height:46px; background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:2px;" />`
+              : ""
+          }
+        </div>
+      `;
+
+      if (anomalyEntries.length === 0) {
+        html += `<div class="card"><div class="muted">No anomalies raised by Civil QC or MEP QC yet. Switch to <strong>Civil QC Representative</strong> or <strong>MEP QC Representative</strong> to start parallel inspections.</div></div>`;
+      } else if (activeEntry) {
+        const { track, loc, status } = activeEntry;
+        const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
+        const canRectify = status === "ANOMALIES_SENT_TO_SITE";
+        const anomalies = getLocPoints(loc).filter(({ pt }) => {
+          const r = insp.responses[Store.getRespKey(track, pt.id)];
+          return r && (r.value === "NO" || r.hadAnomaly || r.siteRectified);
+        });
+        const pendingCount = anomalies.filter(({ pt }) => {
+          const r = insp.responses[Store.getRespKey(track, pt.id)];
+          return r.value === "NO" && !r.siteRectified;
+        }).length;
+
+        html += `
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Anomalies Sent to Site Representative</h3>
+            </div>
+            <div class="location-strip" style="margin-bottom:14px;">
+              ${anomalyEntries
+                .map(
+                  (e) => `<button class="loc-chip ${e.key === activeEntry.key ? "active" : ""} ${e.status === "APPROVED" ? "completed" : ""}" data-site-loc="${esc(e.key)}">
+                    ${e.status === "APPROVED" ? "✓" : e.status === "RECTIFIED_FOR_QA" ? "⏳" : "↩"} [${e.track.toUpperCase()}] ${esc(e.loc.name)}
+                  </button>`
+                )
+                .join("")}
+            </div>
+
+            ${anomalies
+              .map(({ item, pt }) => {
+                const respKey = Store.getRespKey(track, pt.id);
+                const r = insp.responses[respKey];
+                const rectStatus = r.siteRectificationStatus || "Rectification Done";
+                const needsPhoto = rectStatus === "Rectification Done";
+                const hasPhoto = r.siteRectificationPhotos && r.siteRectificationPhotos.length > 0;
+                const hasComment = (r.siteRectificationComment || "").trim().length > 0;
+                const readyToMark = needsPhoto ? hasPhoto && hasComment : true;
+
+                return `
+                  <div class="point-row ${r.siteRectified ? "is-yes" : "is-returned"}">
+                    <div class="point-top">
+                      <div class="point-text">
+                        <div class="tag-row">
+                          <span class="tag-param">${trackLabel}</span>
+                          <span class="tag-param">Parameter: ${esc(pt.parameter || item.name)}</span>
+                          ${pt.defectCategory ? `<span class="tag-defect">Defect: ${esc(pt.defectCategory)}</span>` : ""}
+                          <span class="status-pill status-PENDING">R${r.revision || 0}</span>
+                        </div>
+                        <span class="sno-badge">#${pt.sno}</span>
+                        ${esc(pt.text)}
+                        ${
+                          r.qaStatus === "NOT_COMPLIED"
+                            ? `<span class="status-pill status-NOT_COMPLIED" style="margin-left:8px;">Not Complied (R${r.revision})</span>`
+                            : ""
+                        }
+                        ${
+                          r.siteRectified
+                            ? `<span class="status-pill status-APPROVED" style="margin-left:8px;">✓ ${esc(rectStatus)}</span>`
+                            : ""
+                        }
+                      </div>
+                      ${
+                        canRectify
+                          ? `<button class="btn ${r.siteRectified ? "btn-outline" : "btn-success"} btn-sm" data-mark-rectified="${esc(respKey)}" ${
+                              !readyToMark && !r.siteRectified ? "disabled" : ""
+                            }>${r.siteRectified ? "Undo" : "✓ Confirm"}</button>`
+                          : ""
+                      }
+                    </div>
+
+                    <div class="qa-feedback-box">
+                      <strong>${trackLabel} Anomaly (R${r.revision || 0}):</strong> ${esc(r.comment || "-")}
+                      ${r.qaReinspectNote ? `<div><strong>QC Re-Inspection Note:</strong> ${esc(r.qaReinspectNote)}</div>` : ""}
+                      ${
+                        r.photos?.length
+                          ? `<div class="photo-gallery">${r.photos
+                              .map((ph, idx) => `<img src="${ph.dataUrl}" class="thumb-img" data-lightbox-title="${trackLabel} Anomaly #${pt.sno} (${idx + 1})" />`)
+                              .join("")}</div>`
+                          : ""
+                      }
+                    </div>
+
+                    <div class="point-extra">
+                      <div class="grid-2" style="margin-bottom:8px;">
+                        <div>
+                          <label class="field-label">Rectification Status <span class="req-star">*</span></label>
+                          <select data-rect-status="${esc(respKey)}" ${!canRectify || r.siteRectified ? "disabled" : ""}>
+                            <option value="Rectification Done" ${rectStatus === "Rectification Done" ? "selected" : ""}>1. Rectification Done (Photo + Comment Mandatory)</option>
+                            <option value="Rectification Done Later" ${rectStatus === "Rectification Done Later" ? "selected" : ""}>2. Rectification Done Later (Bypasses Mandatory Photo)</option>
+                          </select>
+                        </div>
+                        <div style="display:flex; align-items:flex-end; justify-content:flex-end;">
+                          ${
+                            canRectify && needsPhoto
+                              ? `<button class="btn btn-outline btn-sm" data-add-rect-photo="${esc(respKey)}">📷 Capture Live Rectification Photo (${
+                                  r.siteRectificationPhotos?.length || 0
+                                })</button>`
+                              : `<span class="muted">${needsPhoto ? "" : "Photo bypassed (Deferred to possession)"}</span>`
+                          }
+                        </div>
+                      </div>
+                      ${
+                        r.siteRectificationPhotos?.length
+                          ? `<div class="photo-gallery">${r.siteRectificationPhotos
+                              .map((ph, idx) => `<img src="${ph.dataUrl}" class="thumb-img" data-lightbox-title="Rectification #${pt.sno} (${idx + 1})" />`)
+                              .join("")}</div>`
+                          : ""
+                      }
+                      <div style="margin-top:8px;">
+                        <textarea rows="2" placeholder="${
+                          needsPhoto ? "Mandatory comment describing rectification done..." : "Optional note for deferred rectification..."
+                        }" data-rect-comment="${esc(respKey)}" ${!canRectify ? "disabled" : ""}>${esc(r.siteRectificationComment || "")}</textarea>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
+
+        if (canRectify) {
+          html += `
+            <div class="sticky-bar">
+              <div class="muted"><strong>[${trackLabel}] ${esc(loc.name)}:</strong> ${pendingCount} snag(s) pending confirmation</div>
+              <button class="btn btn-primary" id="btn-site-submit-rect" ${pendingCount > 0 ? "disabled" : ""}>
+                📍 Verify GPS &amp; Submit Rectifications to ${trackLabel}
+              </button>
+            </div>
+          `;
+        }
+      }
+    }
+
+    root.innerHTML = html;
+
+    // Bind Site Rep events
+    document.getElementById("site-insp-select").onchange = (e) => {
+      state.activeInspectionId = e.target.value;
+      ui.siteLocId = "";
+      ui.sigHasStroke = false;
+      ui.sigDataUrl = null;
+      save();
+      render();
+    };
+    document.getElementById("btn-new-insp").onclick = () => {
+      const floor = insp.floor || "Floor 14";
+      const flats = state.flatsByFloor[floor] || ["1401"];
+      const flat = prompt("Enter Flat No:", flats[0]);
+      if (!flat) return;
+      const newInsp = Store.createEmptyInspection(insp.tower, floor, flat.trim(), insp.unitType);
+      state.inspections.unshift(newInsp);
+      state.activeInspectionId = newInsp.id;
+      ui.siteLocId = "";
+      ui.sigHasStroke = false;
+      ui.sigDataUrl = null;
+      save();
+      render();
+    };
+
+    if (!insp.siteDeclared) {
+      document.getElementById("hdr-project").onchange = (e) => { insp.project = e.target.value; save(); };
+      document.getElementById("hdr-unittype").onchange = (e) => { insp.unitType = e.target.value; save(); render(); };
+      document.getElementById("hdr-tower").onchange = (e) => { insp.tower = e.target.value; save(); render(); };
+      document.getElementById("hdr-floor").onchange = (e) => {
+        insp.floor = e.target.value;
+        insp.flatNo = (state.flatsByFloor[insp.floor] || ["1401"])[0];
+        save();
+        render();
+      };
+      document.getElementById("hdr-flat").onchange = (e) => { insp.flatNo = e.target.value; save(); render(); };
+
+      // Digital Signature Pad Setup
+      const sigCanvas = document.getElementById("sig-canvas");
+      const sigCtx = sigCanvas.getContext("2d");
+      sigCtx.strokeStyle = "#0f172a";
+      sigCtx.lineWidth = 2.2;
+      sigCtx.lineCap = "round";
+      let drawing = false;
+
+      function getPos(ev) {
+        const rect = sigCanvas.getBoundingClientRect();
+        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        return {
+          x: ((clientX - rect.left) / rect.width) * sigCanvas.width,
+          y: ((clientY - rect.top) / rect.height) * sigCanvas.height
+        };
+      }
+      function startDraw(ev) {
+        drawing = true;
+        ui.sigHasStroke = true;
+        const p = getPos(ev);
+        sigCtx.beginPath();
+        sigCtx.moveTo(p.x, p.y);
+      }
+      function moveDraw(ev) {
+        if (!drawing) return;
+        if (ev.cancelable) ev.preventDefault();
+        const p = getPos(ev);
+        sigCtx.lineTo(p.x, p.y);
+        sigCtx.stroke();
+      }
+      function endDraw() {
+        if (drawing) {
+          drawing = false;
+          ui.sigDataUrl = sigCanvas.toDataURL("image/png");
+        }
+      }
+
+      sigCanvas.addEventListener("mousedown", startDraw);
+      sigCanvas.addEventListener("mousemove", moveDraw);
+      window.addEventListener("mouseup", endDraw);
+      sigCanvas.addEventListener("touchstart", startDraw, { passive: false });
+      sigCanvas.addEventListener("touchmove", moveDraw, { passive: false });
+      sigCanvas.addEventListener("touchend", endDraw);
+
+      document.getElementById("btn-clear-sig").onclick = () => {
+        sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+        ui.sigHasStroke = false;
+        ui.sigDataUrl = null;
+      };
+
+      document.getElementById("btn-declare-submit").onclick = () => {
+        const name = document.getElementById("decl-name").value.trim();
+        const checked = document.getElementById("decl-checkbox").checked;
+        const remarks = document.getElementById("decl-remarks").value.trim();
+        if (!name) { alert("Please enter Site Representative Name."); return; }
+        if (!ui.sigHasStroke) { alert("Please sign in the Digital Signature Pad."); return; }
+        if (!checked) { alert("Please check the declaration box."); return; }
+        const nowIso = new Date().toISOString();
+        insp.siteDeclared = true;
+        insp.siteDeclaration = {
+          declaredBy: "Site Representative",
+          signatureName: name,
+          signatureDataUrl: sigCanvas.toDataURL("image/png"),
+          remarks,
+          declaredAt: nowIso
+        };
+        insp.qaHistory.push({
+          action: "SITE_DECLARED_READY",
+          by: name,
+          at: new Date().toLocaleString(),
+          note: `Declared ${insp.project} | ${insp.unitType} | ${insp.tower} | ${insp.floor} | Flat ${insp.flatNo} ready for Civil & MEP QC.`
+        });
+        ui.qaSelectedInspId = insp.id;
+        save();
+        render();
+      };
+    } else if (activeEntry) {
+      document.querySelectorAll("[data-site-loc]").forEach((btn) => {
+        btn.onclick = () => { ui.siteLocId = btn.dataset.siteLoc; render(); };
+      });
+      document.querySelectorAll("[data-lightbox-title]").forEach((img) => {
+        img.onclick = () => openPhotoLightbox(img.dataset.lightboxTitle, img.src);
+      });
+
+      if (activeEntry.status === "ANOMALIES_SENT_TO_SITE") {
+        document.querySelectorAll("[data-rect-status]").forEach((sel) => {
+          sel.onchange = () => {
+            const r = insp.responses[sel.dataset.rectStatus];
+            r.siteRectificationStatus = sel.value;
+            save();
+            render();
+          };
+        });
+
+        document.querySelectorAll("[data-add-rect-photo]").forEach((btn) => {
+          btn.onclick = () => {
+            const key = btn.dataset.addRectPhoto;
+            openCameraModal(
+              "Capture Live Rectification Photo",
+              "Take a live camera photo of the rectified snag.",
+              `Rectified (${key})`,
+              `${insp.tower} - Flat ${insp.flatNo}`,
+              (dataUrl) => {
+                const r = insp.responses[key];
+                r.siteRectificationPhotos = r.siteRectificationPhotos || [];
+                r.siteRectificationPhotos.push({ dataUrl, timestamp: new Date().toLocaleString() });
+                save();
+                render();
+              }
+            );
+          };
+        });
+
+        document.querySelectorAll("[data-rect-comment]").forEach((el) => {
+          el.oninput = () => {
+            const key = el.dataset.rectComment;
+            const r = insp.responses[key];
+            r.siteRectificationComment = el.value;
+            save();
+            const btn = root.querySelector(`[data-mark-rectified="${key}"]`);
+            if (btn && !r.siteRectified) {
+              const needsPhoto = (r.siteRectificationStatus || "Rectification Done") === "Rectification Done";
+              btn.disabled = needsPhoto ? !(r.siteRectificationPhotos?.length > 0 && el.value.trim().length > 0) : false;
+            }
+          };
+        });
+
+        document.querySelectorAll("[data-mark-rectified]").forEach((btn) => {
+          btn.onclick = () => {
+            const key = btn.dataset.markRectified;
+            const r = insp.responses[key];
+            if (!r.siteRectificationStatus) r.siteRectificationStatus = "Rectification Done";
+            r.siteRectified = !r.siteRectified;
+            save();
+            render();
+          };
+        });
+
+        const submitRectBtn = document.getElementById("btn-site-submit-rect");
+        if (submitRectBtn) {
+          submitRectBtn.onclick = () => openGpsVerificationModal(insp, activeEntry.loc, activeEntry.track, "SITE_REP");
+        }
+      }
+    }
+  }
+
+  // ================= 2. PARALLEL QC REPRESENTATIVE VIEW (CIVIL QC & MEP QC) =================
+  function renderQcTrack(root, track) {
+    const trackTitle = track === "civil" ? "Civil QC Representative" : "MEP QC Representative";
     const declaredFlats = state.inspections.filter((i) => i.siteDeclared);
     if (!ui.qaSelectedInspId || !declaredFlats.find((i) => i.id === ui.qaSelectedInspId)) {
-      const firstUnapproved = declaredFlats.find((i) => !Store.isFlatFullyApproved(i, getUnitChecklist(i.unitType)));
-      ui.qaSelectedInspId = firstUnapproved?.id || declaredFlats[0]?.id || null;
+      const firstPending = declaredFlats.find((i) => !Store.isTrackApprovedForFlat(i, getUnitChecklist(i.unitType), track));
+      ui.qaSelectedInspId = firstPending?.id || declaredFlats[0]?.id || null;
     }
 
     const insp = declaredFlats.find((i) => i.id === ui.qaSelectedInspId) || null;
-
     if (!insp) {
       root.innerHTML = `
         <div class="card">
-          <div class="card-header">
-            <h2 class="card-title">Quality Representative — Snag Inspection</h2>
-          </div>
-          <div class="alert alert-info">
-            <strong>No Flats Declared Ready Yet:</strong> Waiting for <strong>Site Representative</strong> to declare, sign &amp; submit work completion to trigger QC inspection.
-          </div>
+          <div class="card-header"><h2 class="card-title">${trackTitle} — Parallel Inspection</h2></div>
+          <div class="alert alert-info">Waiting for <strong>Site Representative</strong> to sign and declare a flat ready for parallel Civil &amp; MEP inspection.</div>
         </div>
       `;
       return;
     }
 
     const unitChecklist = getUnitChecklist(insp.unitType);
-    const stats = getInspectionStats(insp);
-
+    const tStats = getTrackStats(insp, track);
     let selectedLoc = unitChecklist.find((l) => l.id === ui.selectedLocId) || unitChecklist[0];
     if (selectedLoc) ui.selectedLocId = selectedLoc.id;
 
-    const locState = selectedLoc ? Store.getLocationState(insp, selectedLoc.id) : { status: "DRAFT" };
+    const locState = selectedLoc ? Store.getTrackState(insp, selectedLoc.id, track) : { status: "DRAFT" };
     const isLocApproved = locState.status === "APPROVED";
     const isWaitingSite = locState.status === "ANOMALIES_SENT_TO_SITE";
     const isRectifiedReview = locState.status === "RECTIFIED_FOR_QA";
     const isLocLocked = isLocApproved || isWaitingSite;
-    const hasLocPhoto = selectedLoc && Boolean(insp.locationPhotos[selectedLoc.id]);
-    const locProgress = selectedLoc ? getLocationProgress(insp, selectedLoc) : { total: 0, filled: 0, yes: 0, no: 0, na: 0 };
-    const flatApproved = Store.isFlatFullyApproved(insp, unitChecklist);
+    const locPhotoKey = `${track}_${selectedLoc?.id}`;
+    const hasLocPhoto = selectedLoc && Boolean(insp.locationPhotos[locPhotoKey]);
+    const lp = selectedLoc ? getLocationProgress(insp, selectedLoc, track) : { total: 0, filled: 0, yes: 0, no: 0, na: 0 };
 
     let html = `
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Quality Representative — Snag Inspection Checklist</h2>
-            <div class="muted">Triggered by Site Representative declaration (${esc(insp.siteDeclaration?.signature || "Signed")} at ${esc(
-      insp.siteDeclaration?.declaredAt || "-"
-    )}).</div>
+            <h2 class="card-title">${trackTitle} — Parallel Snag Inspection</h2>
+            <div class="muted">Triggered by Site Representative (${esc(insp.siteDeclaration?.signatureName || "Signed")}). Runs in parallel with ${
+      track === "civil" ? "MEP QC" : "Civil QC"
+    }.</div>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <select id="qa-insp-select" style="width:auto; min-width:260px;">
+            <select id="qa-insp-select" style="width:auto; min-width:270px;">
               ${declaredFlats
                 .map((i) => {
-                  const s = getInspectionStats(i);
-                  return `<option value="${esc(i.id)}" ${i.id === insp.id ? "selected" : ""}>${esc(i.tower)} - Flat ${esc(
+                  const s = getTrackStats(i, track);
+                  return `<option value="${esc(i.id)}" ${i.id === insp.id ? "selected" : ""}>${esc(i.tower)} | ${esc(i.floor)} | Flat ${esc(
                     i.flatNo
-                  )} (${esc(i.unitType)}) [${s.locsApproved}/${s.totalLocs} Locs Approved]</option>`;
+                  )} (${esc(i.unitType)}) [${s.locsApproved}/${s.totalLocs} ${track.toUpperCase()} Approved]</option>`;
                 })
                 .join("")}
             </select>
-            <span class="status-pill ${flatApproved ? "status-APPROVED" : "status-DRAFT"}">${stats.locsApproved}/${stats.totalLocs} Locs</span>
+            <span class="status-pill ${tStats.locsApproved === tStats.totalLocs ? "status-APPROVED" : "status-DRAFT"}">${tStats.locsApproved}/${tStats.totalLocs} Locs</span>
           </div>
         </div>
 
         <div class="grid-4">
           <div><span class="field-label">Project</span><strong>${esc(insp.project)}</strong></div>
-          <div><span class="field-label">Unit Type</span><strong>${esc(insp.unitType)}</strong></div>
-          <div><span class="field-label">Tower &amp; Flat</span><strong>${esc(insp.tower)} - Flat ${esc(insp.flatNo)}</strong></div>
-          <div><span class="field-label">Flat Progress</span><strong>${stats.filled} / ${stats.total}</strong> (YES: ${stats.yes}, NO: ${stats.no}, N/A: ${stats.na})</div>
+          <div><span class="field-label">Unit / Tower</span><strong>${esc(insp.unitType)} | ${esc(insp.tower)}</strong></div>
+          <div><span class="field-label">Floor / Flat</span><strong>${esc(insp.floor)} | Flat ${esc(insp.flatNo)}</strong></div>
+          <div><span class="field-label">${track.toUpperCase()} Progress</span><strong>${tStats.filled}/${tStats.total}</strong> (YES:${tStats.yes} NO:${tStats.no} N/A:${tStats.na})</div>
         </div>
       </div>
     `;
 
-    // Locations Strip (NO Dropdown — all locations shown above as tiles)
+    // Locations Strip (NO Dropdown)
     html += `
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">1. Select Location (Parallel Workspace — ${esc(insp.unitType)})</h3>
-          <span class="muted">Click any location tile above to inspect in parallel</span>
+          <h3 class="card-title">1. Room Locations (${esc(insp.unitType)} — Parallel Workspace)</h3>
+          <span class="muted">Click any room tile to inspect independently</span>
         </div>
 
         <div class="location-strip">
           ${unitChecklist
             .map((loc) => {
-              const p = getLocationProgress(insp, loc);
-              const st = Store.getLocationState(insp, loc.id).status;
+              const p = getLocationProgress(insp, loc, track);
+              const st = Store.getTrackState(insp, loc.id, track).status;
               const badgeIcon = st === "APPROVED" ? "✓" : st === "RECTIFIED_FOR_QA" ? "⏳" : st === "ANOMALIES_SENT_TO_SITE" ? "↩" : p.complete ? "●" : "";
               return `<button class="loc-chip ${loc.id === selectedLoc?.id ? "active" : ""} ${st === "APPROVED" ? "completed" : ""}" data-loc-chip="${esc(loc.id)}">
                 ${badgeIcon} ${esc(loc.name)} (${p.filled}/${p.total})
@@ -356,15 +830,14 @@
         </div>
     `;
 
-    // Mandatory Live Photo Gate
     if (selectedLoc) {
       if (!hasLocPhoto) {
         html += `
           <div class="photo-gate">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div>
-                <strong>Mandatory Live Photo Required for "${esc(selectedLoc.name)}"</strong>
-                <div class="muted">Capture a live photo of this location to unlock <strong>All YES</strong> and <strong>Raise Concern</strong>.</div>
+                <strong>Mandatory Live Camera Photo Required for "${esc(selectedLoc.name)}" <span class="req-star">*</span></strong>
+                <div class="muted">Live Camera Capture only (with automatic date/time stamp) to unlock <strong>All YES</strong> and <strong>Raise Concern</strong>.</div>
               </div>
               <button class="btn btn-warning" id="btn-capture-loc-photo" ${isLocLocked ? "disabled" : ""}>
                 📷 Capture Live Location Photo
@@ -373,15 +846,15 @@
           </div>
         `;
       } else {
-        const lp = insp.locationPhotos[selectedLoc.id];
+        const lph = insp.locationPhotos[locPhotoKey];
         html += `
           <div class="photo-verified-box">
-            <img src="${lp.dataUrl}" class="thumb-img" data-lightbox-title="Location: ${esc(selectedLoc.name)}" />
+            <img src="${lph.dataUrl}" class="thumb-img" data-lightbox-title="${trackTitle}: ${esc(selectedLoc.name)}" />
             <div style="flex:1;">
-              <div style="font-weight:700; color:var(--success);">✓ Location Live Photo Captured (${esc(selectedLoc.name)})</div>
-              <div class="muted">Captured at: ${esc(lp.timestamp)} | Questions: ${locProgress.filled}/${locProgress.total} (YES: ${locProgress.yes}, NO: ${locProgress.no}, N/A: ${locProgress.na})</div>
+              <div style="font-weight:700; color:var(--success);">✓ Live Location Photo Captured (${esc(selectedLoc.name)})</div>
+              <div class="muted">Timestamp: ${esc(lph.timestamp)} | Questions: ${lp.filled}/${lp.total} (YES:${lp.yes} NO:${lp.no} N/A:${lp.na})</div>
             </div>
-            ${!isLocLocked ? `<button class="btn btn-outline btn-sm" id="btn-retake-loc-photo">Retake Photo</button>` : ""}
+            ${!isLocLocked ? `<button class="btn btn-outline btn-sm" id="btn-retake-loc-photo">Retake Live Photo</button>` : ""}
           </div>
         `;
       }
@@ -390,31 +863,24 @@
     html += `</div>`;
 
     if (isWaitingSite) {
-      html += `
-        <div class="alert alert-warn">
-          Anomalies for <strong>${esc(selectedLoc?.name)}</strong> have been sent to <strong>Site Representative</strong> for rectification.
-        </div>
-      `;
+      html += `<div class="alert alert-warn">Anomalies for <strong>${esc(selectedLoc?.name)}</strong> sent to <strong>Site Representative</strong> for rectification.</div>`;
     } else if (isLocApproved) {
-      html += `
-        <div class="alert alert-success">
-          Location <strong>${esc(selectedLoc?.name)}</strong> is <strong>APPROVED</strong>.
-        </div>
-      `;
+      html += `<div class="alert alert-success">Location <strong>${esc(selectedLoc?.name)}</strong> is <strong>APPROVED</strong> by ${trackTitle}.</div>`;
     } else if (isRectifiedReview) {
       html += `
         <div class="alert alert-info">
-          <strong>Rectifications Submitted by Site Representative:</strong> Review the rectified anomalies below. Click <strong>Approve</strong> or mark <strong>NO</strong> again to return.
+          <strong>QC Re-Inspection (${esc(selectedLoc.name)}):</strong> Review Site Representative's rectifications below.
+          Choose <strong>Yes (Approved)</strong>, <strong>Not Applicable (NA)</strong>, or <strong>No (Not Complied)</strong> to increment revision (R1, R2...) and return to Site Rep. You can also click <strong>+ Concern</strong> to raise new snags.
         </div>
       `;
     }
 
-    // Iterative Raise Concern Questionnaire (only NO & N/A options, + Concern, and Close, Rest All Are OK)
+    // Questionnaire (Initial Raise Concern OR Re-Inspection)
     if (selectedLoc && hasLocPhoto && (ui.showQuestionnaire || isRectifiedReview)) {
       const locPts = getLocPoints(selectedLoc);
       const raisedPts = locPts.filter(({ pt }) => {
-        const r = insp.responses[pt.id];
-        return r && (r.value === "NO" || r.value === "NA" || r.siteRectified);
+        const r = insp.responses[Store.getRespKey(track, pt.id)];
+        return r && (r.value === "NO" || r.value === "NA" || r.hadAnomaly || r.siteRectified);
       });
 
       const raisedIds = new Set(raisedPts.map((x) => x.pt.id));
@@ -429,45 +895,40 @@
             .filter(Boolean)
         )
       ];
-      if (ui.defectFilter !== "ALL" && !defectCats.includes(ui.defectFilter)) {
-        ui.defectFilter = "ALL";
-      }
+      if (ui.defectFilter !== "ALL" && !defectCats.includes(ui.defectFilter)) ui.defectFilter = "ALL";
       const dropdownPts = remainingPts.filter(({ item, pt }) => {
         if (ui.paramFilter !== "ALL" && item.name !== ui.paramFilter) return false;
         if (ui.defectFilter !== "ALL" && pt.defectCategory !== ui.defectFilter) return false;
         return true;
       });
-
       const pendingItem = dropdownPts.find((x) => x.pt.id === ui.pendingConcernPtId) || null;
 
       html += `
         <div class="card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">${esc(selectedLoc.name)} — Raise Concern Questionnaire</h3>
-              <div class="muted">Select a question, mark <strong>NO</strong> or <strong>N/A</strong>, click <strong>+ Concern</strong> for more, or click <strong>Close, Rest All Are OK</strong> to mark remaining as YES.</div>
+              <h3 class="card-title">${esc(selectedLoc.name)} — ${isRectifiedReview ? "QC Re-Inspection &amp; + Concern" : "Raise Concern Questionnaire"}</h3>
+              <div class="muted">${isRectifiedReview ? "Approve, mark N/A, or reject as Not Complied (increments R1, R2...)." : "Select question, mark NO or N/A, click + Concern for more, then Close, Rest All Are OK."}</div>
             </div>
-            <span class="status-pill status-PENDING">${raisedPts.length} Concern(s) Raised | ${remainingPts.length} Remaining</span>
+            <span class="status-pill status-PENDING">${raisedPts.length} Snag(s)/N/A | ${remainingPts.length} Remaining</span>
           </div>
       `;
 
-      // Render raised concerns (NO / NA / Rectified)
       if (raisedPts.length > 0) {
         raisedPts.forEach(({ item, pt }) => {
-          html += renderConcernCard(insp, selectedLoc, item, pt, isLocLocked, isRectifiedReview);
+          html += renderConcernCard(insp, selectedLoc, item, pt, track, isLocLocked, isRectifiedReview);
         });
       } else {
-        html += `<div class="muted" style="margin-bottom:12px;">No concerns raised yet for ${esc(selectedLoc.name)}. Select a question below to raise a concern.</div>`;
+        html += `<div class="muted" style="margin-bottom:12px;">No concerns raised yet. Select a question below to raise a concern.</div>`;
       }
 
-      // Active "+ Concern" Question Picker Dropdown
       if (!isLocLocked && ui.addingConcern) {
         if (remainingPts.length === 0) {
           html += `<div class="alert alert-info">All ${locPts.length} questions in ${esc(selectedLoc.name)} have been addressed.</div>`;
         } else {
           html += `
             <div class="photo-gate" style="border-color:#3b82f6; background:#eff6ff;">
-              <div style="font-weight:700; margin-bottom:8px;">Select Question to Raise Concern (${remainingPts.length} Remaining Questions)</div>
+              <div style="font-weight:700; margin-bottom:8px;">Select Question to Raise Concern (${remainingPts.length} Remaining)</div>
               <div class="grid-2" style="margin-bottom:10px;">
                 <div>
                   <label class="field-label">Filter by Parameter (Excel)</label>
@@ -486,13 +947,13 @@
               </div>
               <label class="field-label">Select Question (${dropdownPts.length} matching)</label>
               <select id="qa-concern-q-select">
-                <option value="">-- Choose a question to raise concern --</option>
+                <option value="">-- Choose a question --</option>
                 ${dropdownPts
                   .map(
                     ({ pt }) =>
-                      `<option value="${esc(pt.id)}" ${pt.id === ui.pendingConcernPtId ? "selected" : ""}>#${pt.sno} [${esc(
-                        pt.parameter
-                      )} • ${esc(pt.defectCategory)}] ${esc(pt.text)}</option>`
+                      `<option value="${esc(pt.id)}" ${pt.id === ui.pendingConcernPtId ? "selected" : ""}>#${pt.sno} [${esc(pt.parameter)} • ${esc(
+                        pt.defectCategory
+                      )}] ${esc(pt.text)}</option>`
                   )
                   .join("")}
               </select>
@@ -521,7 +982,6 @@
         }
       }
 
-      // "+ Concern" and "Close, Rest All Are OK" action tiles
       if (!isLocLocked) {
         html += `
           <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
@@ -538,18 +998,16 @@
       html += `</div>`;
     }
 
-    // Sticky Bottom Action Bar
     html += `
       <div class="sticky-bar">
         <div class="muted">
-          <strong>${esc(selectedLoc?.name || "")}</strong> [${esc(locState.status)}] | Filled: <strong>${locProgress.filled}/${locProgress.total}</strong> | Anomalies (NO): <strong>${locProgress.no}</strong>
-          ${locState.gpsVerification ? `| GPS: <span style="color:var(--success); font-weight:600;">Verified (${locState.gpsVerification.distanceMeters}m)</span>` : ""}
+          <strong>[${track.toUpperCase()}] ${esc(selectedLoc?.name || "")}</strong> [${esc(locState.status)}] | Filled: <strong>${lp.filled}/${lp.total}</strong> | Open NOs: <strong>${lp.no}</strong>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           ${
             !isLocLocked && selectedLoc
-              ? `<button class="btn ${locProgress.no > 0 ? "btn-danger" : "btn-success"}" id="btn-gps-submit">
-                   ${locProgress.no > 0 ? `📍 Verify GPS & Send ${locProgress.no} Anomaly(s) to Site Rep` : `📍 Verify GPS & Approve "${esc(selectedLoc.name)}"`}
+              ? `<button class="btn ${lp.no > 0 ? "btn-danger" : "btn-success"}" id="btn-gps-submit">
+                   ${lp.no > 0 ? `📍 Verify GPS & Send ${lp.no} Anomaly(s) to Site Rep` : `📍 Verify GPS & Approve "${esc(selectedLoc.name)}"`}
                  </button>`
               : ""
           }
@@ -558,42 +1016,50 @@
     `;
 
     root.innerHTML = html;
-    bindQualityRepEvents(insp, selectedLoc, isLocLocked);
+    bindQcEvents(insp, selectedLoc, track, trackTitle, isLocLocked);
   }
 
-  function renderConcernCard(insp, loc, item, pt, isLocked, isRectifiedReview) {
-    const r = insp.responses[pt.id] || {};
+  function renderConcernCard(insp, loc, item, pt, track, isLocked, isRectifiedReview) {
+    const respKey = Store.getRespKey(track, pt.id);
+    const r = insp.responses[respKey] || {};
     const val = r.value || "";
     const isNo = val === "NO";
     const isNa = val === "NA";
     const missingNoEvidence = isNo && (!r.photos?.length || !(r.comment || "").trim());
 
     return `
-      <div class="point-row ${val ? `is-${val.toLowerCase()}` : ""} ${r.siteRectified ? "is-returned" : ""}" data-point-id="${esc(pt.id)}">
+      <div class="point-row ${val ? `is-${val.toLowerCase()}` : ""} ${r.siteRectified ? "is-returned" : ""}">
         <div class="point-top">
           <div class="point-text">
             <div class="tag-row">
               <span class="tag-param">Parameter: ${esc(pt.parameter || item.name)}</span>
               ${pt.defectCategory ? `<span class="tag-defect">Defect Category: ${esc(pt.defectCategory)}</span>` : ""}
+              <span class="status-pill status-PENDING">R${r.revision || 0}</span>
+              ${r.qaStatus === "NOT_COMPLIED" ? `<span class="status-pill status-NOT_COMPLIED">Not Complied</span>` : ""}
+              ${r.siteRectified ? `<span class="status-pill status-RECTIFIED_FOR_QA">Site: ${esc(r.siteRectificationStatus || "Rectification Done")}</span>` : ""}
             </div>
             <span class="sno-badge">#${pt.sno}</span>
             ${esc(pt.text)}
-            ${r.siteRectified ? `<span class="status-pill status-RECTIFIED_FOR_QA" style="margin-left:8px;">✓ Rectified by Site Rep</span>` : ""}
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
             <div class="toggle-group">
-              ${isRectifiedReview ? `<button class="toggle-btn ${val === "YES" ? "selected-YES" : ""}" data-ans="YES" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>YES (Approve)</button>` : ""}
-              <button class="toggle-btn ${val === "NO" ? "selected-NO" : ""}" data-ans="NO" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>NO</button>
-              <button class="toggle-btn ${val === "NA" ? "selected-NA" : ""}" data-ans="NA" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>N/A</button>
+              ${
+                isRectifiedReview
+                  ? `<button class="toggle-btn ${val === "YES" ? "selected-YES" : ""}" data-reinspect="YES" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>Yes (Approved)</button>
+                     <button class="toggle-btn ${val === "NA" ? "selected-NA" : ""}" data-reinspect="NA" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>Not Applicable (NA)</button>
+                     <button class="toggle-btn ${val === "NO" ? "selected-NO" : ""}" data-reinspect="NO" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>No (Not Complied)</button>`
+                  : `<button class="toggle-btn ${val === "NO" ? "selected-NO" : ""}" data-ans="NO" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>NO</button>
+                     <button class="toggle-btn ${val === "NA" ? "selected-NA" : ""}" data-ans="NA" data-pt="${esc(pt.id)}" ${isLocked ? "disabled" : ""}>N/A</button>`
+              }
             </div>
-            ${!isLocked && !r.siteRectified ? `<button class="btn btn-outline btn-sm" data-clear-concern="${esc(pt.id)}" title="Remove concern">✕</button>` : ""}
+            ${!isLocked && !isRectifiedReview ? `<button class="btn btn-outline btn-sm" data-clear-concern="${esc(pt.id)}" title="Remove">✕</button>` : ""}
           </div>
         </div>
 
         ${
-          r.siteRectified
+          r.siteRectified || r.siteRectificationComment
             ? `<div class="alert alert-info" style="margin-top:10px; margin-bottom:0;">
-                <strong>Site Rep Rectification Comment:</strong> ${esc(r.siteRectificationComment || "-")}
+                <strong>Site Rep (${esc(r.siteRectificationStatus || "Rectification Done")}):</strong> ${esc(r.siteRectificationComment || "-")}
                 ${
                   r.siteRectificationPhotos?.length
                     ? `<div class="photo-gallery">${r.siteRectificationPhotos
@@ -609,7 +1075,9 @@
           isNo
             ? `<div class="point-extra">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                  <strong style="font-size:12px; color:var(--danger);">Mandatory Live Photo(s) &amp; Comment Required for NO</strong>
+                  <strong style="font-size:12px; color:var(--danger);">${
+                    isRectifiedReview ? "Optional Evidence Photo &amp; Re-Inspection Note (Not Complied)" : "Mandatory Live Photo(s) &amp; Comment Required for NO"
+                  }</strong>
                   ${
                     !isLocked
                       ? `<button class="btn btn-outline btn-sm" data-add-no-photo="${esc(pt.id)}">📷 + Add Live Photo (${r.photos?.length || 0})</button>`
@@ -655,7 +1123,7 @@
     `;
   }
 
-  function bindQualityRepEvents(insp, selectedLoc, isLocLocked) {
+  function bindQcEvents(insp, selectedLoc, track, trackTitle, isLocLocked) {
     document.getElementById("qa-insp-select").onchange = (e) => {
       ui.qaSelectedInspId = e.target.value;
       ui.selectedLocId = "";
@@ -679,44 +1147,27 @@
 
     const paramFilterEl = document.getElementById("qa-param-filter");
     if (paramFilterEl) {
-      paramFilterEl.onchange = (e) => {
-        ui.paramFilter = e.target.value;
-        ui.defectFilter = "ALL";
-        ui.pendingConcernPtId = "";
-        render();
-      };
+      paramFilterEl.onchange = (e) => { ui.paramFilter = e.target.value; ui.defectFilter = "ALL"; ui.pendingConcernPtId = ""; render(); };
     }
-
     const defectFilterEl = document.getElementById("qa-defect-filter");
     if (defectFilterEl) {
-      defectFilterEl.onchange = (e) => {
-        ui.defectFilter = e.target.value;
-        ui.pendingConcernPtId = "";
-        render();
-      };
+      defectFilterEl.onchange = (e) => { ui.defectFilter = e.target.value; ui.pendingConcernPtId = ""; render(); };
     }
-
     const qSelectEl = document.getElementById("qa-concern-q-select");
     if (qSelectEl) {
-      qSelectEl.onchange = (e) => {
-        ui.pendingConcernPtId = e.target.value;
-        render();
-      };
+      qSelectEl.onchange = (e) => { ui.pendingConcernPtId = e.target.value; render(); };
     }
 
     const captureLocBtn = document.getElementById("btn-capture-loc-photo") || document.getElementById("btn-retake-loc-photo");
     if (captureLocBtn && selectedLoc) {
       captureLocBtn.onclick = () => {
         openCameraModal(
-          `Mandatory Live Photo — ${selectedLoc.name}`,
-          `Capture a live photo of ${selectedLoc.name} (${insp.tower} - Flat ${insp.flatNo}) to unlock All YES & Raise Concern.`,
-          `Location: ${selectedLoc.name}`,
+          `Mandatory Live Photo — ${selectedLoc.name} (${trackTitle})`,
+          `Capture live photo of ${selectedLoc.name} (${insp.tower} - Flat ${insp.flatNo}).`,
+          `${track.toUpperCase()}: ${selectedLoc.name}`,
           `${insp.tower} - Flat ${insp.flatNo}`,
           (dataUrl) => {
-            insp.locationPhotos[selectedLoc.id] = {
-              dataUrl,
-              timestamp: new Date().toLocaleString()
-            };
+            insp.locationPhotos[`${track}_${selectedLoc.id}`] = { dataUrl, timestamp: new Date().toLocaleString() };
             save();
             render();
           }
@@ -728,15 +1179,19 @@
     if (allYesBtn && selectedLoc && !isLocLocked) {
       allYesBtn.onclick = () => {
         const pts = getLocPoints(selectedLoc);
-        const hasNos = pts.some(({ pt }) => insp.responses[pt.id]?.value === "NO");
-        if (hasNos && !confirm("This location has NO concerns raised. Reset all questions to YES?")) {
-          return;
-        }
+        const hasNos = pts.some(({ pt }) => insp.responses[Store.getRespKey(track, pt.id)]?.value === "NO");
+        if (hasNos && !confirm("This location has NO concerns raised. Reset all questions to YES?")) return;
         pts.forEach(({ pt }) => {
-          const existing = insp.responses[pt.id] || { photos: [], comment: "", qaStatus: "PENDING", history: [] };
-          existing.value = "YES";
-          existing.siteRectified = false;
-          insp.responses[pt.id] = existing;
+          const key = Store.getRespKey(track, pt.id);
+          insp.responses[key] = {
+            value: "YES",
+            hadAnomaly: false,
+            issuedBy: trackTitle,
+            revision: 0,
+            photos: [],
+            comment: "",
+            qaStatus: "PENDING"
+          };
         });
         ui.showQuestionnaire = false;
         ui.addingConcern = false;
@@ -747,36 +1202,28 @@
 
     const raiseBtn = document.getElementById("btn-raise-concern");
     if (raiseBtn) {
-      raiseBtn.onclick = () => {
-        ui.showQuestionnaire = true;
-        ui.addingConcern = true;
-        ui.pendingConcernPtId = "";
-        render();
-      };
+      raiseBtn.onclick = () => { ui.showQuestionnaire = true; ui.addingConcern = true; ui.pendingConcernPtId = ""; render(); };
     }
 
     const addMoreBtn = document.getElementById("btn-add-more-concern");
     if (addMoreBtn) {
-      addMoreBtn.onclick = () => {
-        ui.addingConcern = true;
-        ui.pendingConcernPtId = "";
-        render();
-      };
+      addMoreBtn.onclick = () => { ui.addingConcern = true; ui.pendingConcernPtId = ""; render(); };
     }
 
     const closeRestBtn = document.getElementById("btn-close-rest-ok");
     if (closeRestBtn && selectedLoc) {
       closeRestBtn.onclick = () => {
         getLocPoints(selectedLoc).forEach(({ pt }) => {
-          const existing = insp.responses[pt.id];
-          if (!existing || !existing.value) {
-            insp.responses[pt.id] = {
+          const key = Store.getRespKey(track, pt.id);
+          if (!insp.responses[key] || !insp.responses[key].value) {
+            insp.responses[key] = {
               value: "YES",
+              hadAnomaly: false,
+              issuedBy: trackTitle,
+              revision: 0,
               photos: [],
               comment: "",
-              qaStatus: "PENDING",
-              siteRectified: false,
-              history: []
+              qaStatus: "PENDING"
             };
           }
         });
@@ -790,13 +1237,16 @@
 
     document.querySelectorAll("[data-pick-ans]").forEach((btn) => {
       btn.onclick = () => {
-        const ptId = btn.dataset.pt;
+        const key = Store.getRespKey(track, btn.dataset.pt);
         const ans = btn.dataset.pickAns;
-        const existing = insp.responses[ptId] || { photos: [], comment: "", qaStatus: "PENDING" };
+        const existing = insp.responses[key] || { photos: [], comment: "", revision: 0 };
         existing.value = ans;
+        existing.hadAnomaly = ans === "NO";
+        existing.issuedBy = trackTitle;
+        if (!existing.issueDate && ans === "NO") existing.issueDate = new Date().toISOString();
+        if (ans === "NA") existing.closureDate = new Date().toISOString();
         existing.siteRectified = false;
-        if (!existing.photos) existing.photos = [];
-        insp.responses[ptId] = existing;
+        insp.responses[key] = existing;
         ui.addingConcern = false;
         ui.pendingConcernPtId = "";
         save();
@@ -806,13 +1256,39 @@
 
     document.querySelectorAll("[data-ans]").forEach((btn) => {
       btn.onclick = () => {
-        const ptId = btn.dataset.pt;
+        const key = Store.getRespKey(track, btn.dataset.pt);
         const ans = btn.dataset.ans;
-        const existing = insp.responses[ptId] || { photos: [], comment: "", qaStatus: "PENDING" };
+        const existing = insp.responses[key] || { photos: [], comment: "", revision: 0 };
         existing.value = ans;
-        if (ans === "NO") existing.siteRectified = false;
-        if (!existing.photos) existing.photos = [];
-        insp.responses[ptId] = existing;
+        existing.hadAnomaly = ans === "NO";
+        if (ans === "NO" && !existing.issueDate) existing.issueDate = new Date().toISOString();
+        if (ans === "NA") existing.closureDate = new Date().toISOString();
+        insp.responses[key] = existing;
+        save();
+        render();
+      };
+    });
+
+    // Re-Inspection actions (Yes Approved, Not Applicable, No -> Not Complied + R1/R2...)
+    document.querySelectorAll("[data-reinspect]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = Store.getRespKey(track, btn.dataset.pt);
+        const act = btn.dataset.reinspect;
+        const r = insp.responses[key];
+        if (!r) return;
+        if (act === "YES" || act === "NA") {
+          r.value = act;
+          r.qaStatus = "APPROVED";
+          r.closureDate = new Date().toISOString();
+          r.qaReinspectNote = act === "YES" ? "Approved on re-inspection." : "Marked Not Applicable (NA).";
+        } else if (act === "NO") {
+          r.value = "NO";
+          r.qaStatus = "NOT_COMPLIED";
+          r.revision = (r.revision || 0) + 1;
+          r.siteRectified = false;
+          r.closureDate = "";
+          r.qaReinspectNote = `Not Complied (Revision R${r.revision}) — returned to Site Rep.`;
+        }
         save();
         render();
       };
@@ -820,7 +1296,7 @@
 
     document.querySelectorAll("[data-clear-concern]").forEach((btn) => {
       btn.onclick = () => {
-        delete insp.responses[btn.dataset.clearConcern];
+        delete insp.responses[Store.getRespKey(track, btn.dataset.clearConcern)];
         save();
         render();
       };
@@ -828,17 +1304,17 @@
 
     document.querySelectorAll("[data-add-no-photo]").forEach((btn) => {
       btn.onclick = () => {
-        const ptId = btn.dataset.addNoPhoto;
+        const key = Store.getRespKey(track, btn.dataset.addNoPhoto);
         openCameraModal(
-          "Capture Anomaly Live Photo",
-          "You can add multiple live photos for this NO anomaly.",
-          `Anomaly Photo (${ptId})`,
+          "Capture Live Anomaly Photo",
+          "Live Camera Capture only.",
+          `${track.toUpperCase()} Anomaly`,
           `${insp.tower} - Flat ${insp.flatNo}`,
           (dataUrl) => {
-            const existing = insp.responses[ptId] || { value: "NO", photos: [], comment: "", qaStatus: "PENDING" };
+            const existing = insp.responses[key] || { value: "NO", photos: [], comment: "", revision: 0 };
             existing.photos = existing.photos || [];
             existing.photos.push({ dataUrl, timestamp: new Date().toLocaleString() });
-            insp.responses[ptId] = existing;
+            insp.responses[key] = existing;
             save();
             render();
           }
@@ -848,10 +1324,10 @@
 
     document.querySelectorAll("[data-rm-photo]").forEach((btn) => {
       btn.onclick = () => {
-        const ptId = btn.dataset.rmPhoto;
+        const key = Store.getRespKey(track, btn.dataset.rmPhoto);
         const idx = Number(btn.dataset.idx);
-        if (insp.responses[ptId]?.photos) {
-          insp.responses[ptId].photos.splice(idx, 1);
+        if (insp.responses[key]?.photos) {
+          insp.responses[key].photos.splice(idx, 1);
           save();
           render();
         }
@@ -860,10 +1336,10 @@
 
     document.querySelectorAll("[data-pt-comment]").forEach((el) => {
       el.oninput = () => {
-        const ptId = el.dataset.ptComment;
-        const existing = insp.responses[ptId] || { photos: [], comment: "", qaStatus: "PENDING" };
+        const key = Store.getRespKey(track, el.dataset.ptComment);
+        const existing = insp.responses[key] || { photos: [], comment: "", revision: 0 };
         existing.comment = el.value;
-        insp.responses[ptId] = existing;
+        insp.responses[key] = existing;
         save();
       };
     });
@@ -874,51 +1350,45 @@
 
     const gpsSubmitBtn = document.getElementById("btn-gps-submit");
     if (gpsSubmitBtn && selectedLoc) {
-      gpsSubmitBtn.onclick = () => openGpsVerificationModal(insp, selectedLoc, "QUALITY_REP");
+      gpsSubmitBtn.onclick = () => openGpsVerificationModal(insp, selectedLoc, track, trackTitle);
     }
   }
 
-  function openGpsVerificationModal(insp, loc, actorRole) {
-    const lp = getLocationProgress(insp, loc);
+  function openGpsVerificationModal(insp, loc, track, actorLabel) {
+    const lp = getLocationProgress(insp, loc, track);
     const modal = document.getElementById("gps-modal");
     const body = document.getElementById("gps-modal-body");
 
-    if (actorRole === "QUALITY_REP") {
-      if (!insp.locationPhotos[loc.id]) {
+    if (actorLabel !== "SITE_REP") {
+      if (!insp.locationPhotos[`${track}_${loc.id}`]) {
         body.innerHTML = `<div class="alert alert-danger">Please capture the mandatory live photo for <strong>${esc(loc.name)}</strong> first.</div>`;
         modal.classList.add("open");
         return;
       }
       if (lp.filled < lp.total) {
-        body.innerHTML = `
-          <div class="alert alert-danger">
-            <strong>${esc(loc.name)} Incomplete:</strong> ${lp.filled} / ${lp.total} questions are validly filled.
-            Click <strong>All YES</strong> or click <strong>Close, Rest All Are OK</strong> (and ensure every <strong>NO</strong> has at least 1 live photo &amp; mandatory comment) before submitting.
-          </div>
-        `;
+        body.innerHTML = `<div class="alert alert-danger"><strong>${esc(loc.name)} Incomplete:</strong> ${lp.filled}/${lp.total} filled. Click <strong>All YES</strong> or <strong>Close, Rest All Are OK</strong> (and ensure every NO has a live photo &amp; comment).</div>`;
         modal.classList.add("open");
         return;
       }
     }
 
-    const geo = state.geofence;
-    const isQualitySendingAnomalies = actorRole === "QUALITY_REP" && lp.no > 0;
-    const isQualityApproving = actorRole === "QUALITY_REP" && lp.no === 0;
-    const btnLabel = isQualitySendingAnomalies
+    const geo = state.towerGeofences[insp.tower] || { lat: 17.4435, lng: 78.3772, radiusMeters: 250 };
+    const isQcSending = actorLabel !== "SITE_REP" && lp.no > 0;
+    const isQcApproving = actorLabel !== "SITE_REP" && lp.no === 0;
+    const btnLabel = isQcSending
       ? `Send ${lp.no} Anomaly(s) to Site Representative →`
-      : isQualityApproving
-      ? `Approve "${esc(loc.name)}" ✓`
-      : `Submit Rectifications for "${esc(loc.name)}" to Quality Representative →`;
+      : isQcApproving
+      ? `Approve "${esc(loc.name)}" (${track.toUpperCase()}) ✓`
+      : `Submit Rectifications for "${esc(loc.name)}" to ${track.toUpperCase()} QC →`;
 
     body.innerHTML = `
       <div class="alert alert-info">
-        <strong>Location:</strong> ${esc(loc.name)} (${esc(insp.tower)} - Flat ${esc(insp.flatNo)})<br/>
-        <strong>Configured Geofence:</strong> ${esc(geo.projectName)} (<code>${geo.lat}, ${geo.lng}</code> | Radius: <strong>${geo.radiusMeters}m</strong>)
+        <strong>Tower Geofence (${esc(insp.tower)}):</strong> <code>${geo.lat}, ${geo.lng}</code> | Radius: <strong>${geo.radiusMeters}m</strong> (75m–500m range)
       </div>
-      <div id="gps-result-box" class="muted" style="margin:12px 0;">Choose live browser GPS or a demo GPS test preset:</div>
+      <div id="gps-result-box" class="muted" style="margin:12px 0;">Verify tower-level GPS location:</div>
       <div style="display:flex; flex-wrap:wrap; gap:8px;">
         <button class="btn btn-primary" id="btn-gps-real">📡 Check Real GPS Location</button>
-        <button class="btn btn-success btn-sm" id="btn-gps-sim-in">✓ Simulate Inside Geofence (~35m)</button>
+        <button class="btn btn-success btn-sm" id="btn-gps-sim-in">✓ Simulate Inside Tower Geofence (~35m)</button>
         <button class="btn btn-danger btn-sm" id="btn-gps-sim-out">✕ Simulate Outside Geofence (~1.8km)</button>
       </div>
       <div id="gps-submit-confirm" style="margin-top:14px;"></div>
@@ -932,53 +1402,57 @@
       const confirmBox = document.getElementById("gps-submit-confirm");
 
       if (inside) {
-        resBox.innerHTML = `<div class="alert alert-success">✓ <strong>Location Verified!</strong> Coordinates: <code>${lat.toFixed(5)}, ${lng.toFixed(5)}</code> (${dist}m from site center).</div>`;
-        confirmBox.innerHTML = `<button class="btn ${isQualitySendingAnomalies ? "btn-danger" : "btn-success"}" id="btn-final-submit-qa" style="width:100%;">${btnLabel}</button>`;
+        resBox.innerHTML = `<div class="alert alert-success">✓ <strong>GPS Verified!</strong> ${dist}m from ${esc(insp.tower)} center (limit: ${geo.radiusMeters}m).</div>`;
+        confirmBox.innerHTML = `<button class="btn ${isQcSending ? "btn-danger" : "btn-success"}" id="btn-final-submit-qa" style="width:100%;">${btnLabel}</button>`;
         document.getElementById("btn-final-submit-qa").onclick = () => {
-          const locSt = Store.getLocationState(insp, loc.id);
-          const nowStr = new Date().toLocaleString();
-          locSt.gpsVerification = { lat, lng, distanceMeters: dist, withinGeofence: true, timestamp: nowStr, mode };
+          const locSt = Store.getTrackState(insp, loc.id, track);
+          const nowIso = new Date().toISOString();
+          locSt.gpsVerification = { lat, lng, distanceMeters: dist, withinGeofence: true, timestamp: new Date().toLocaleString(), mode };
 
-          if (isQualitySendingAnomalies) {
+          if (isQcSending) {
             locSt.status = "ANOMALIES_SENT_TO_SITE";
-            locSt.submittedAt = nowStr;
+            locSt.submittedAt = nowIso;
             getLocPoints(loc).forEach(({ pt }) => {
-              const r = insp.responses[pt.id];
+              const r = insp.responses[Store.getRespKey(track, pt.id)];
               if (r && r.value === "NO") {
-                r.qaStatus = "RETURNED";
+                r.hadAnomaly = true;
+                if (!r.issueDate) r.issueDate = nowIso;
                 r.siteRectified = false;
               }
             });
             insp.qaHistory.push({
               action: "ANOMALIES_SENT_TO_SITE",
-              by: "Quality Representative",
-              at: nowStr,
-              note: `[${loc.name}] Sent ${lp.no} anomaly(s) to Site Representative (GPS ${dist}m).`
+              by: actorLabel,
+              at: new Date().toLocaleString(),
+              note: `[${track.toUpperCase()} - ${loc.name}] Sent ${lp.no} anomaly(s) to Site Rep.`
             });
-          } else if (isQualityApproving) {
+          } else if (isQcApproving) {
             locSt.status = "APPROVED";
-            locSt.approvedAt = nowStr;
+            locSt.approvedAt = nowIso;
             getLocPoints(loc).forEach(({ pt }) => {
-              const r = insp.responses[pt.id];
-              if (r) r.qaStatus = "APPROVED";
+              const r = insp.responses[Store.getRespKey(track, pt.id)];
+              if (r) {
+                r.qaStatus = "APPROVED";
+                if (!r.closureDate && (r.hadAnomaly || r.value === "NA")) r.closureDate = nowIso;
+              }
             });
             if (Store.isFlatFullyApproved(insp, getUnitChecklist(insp.unitType))) {
-              insp.completionDate = new Date().toISOString().slice(0, 10);
+              insp.completionDate = nowIso.slice(0, 10);
             }
             insp.qaHistory.push({
               action: "LOCATION_APPROVED",
-              by: "Quality Representative",
-              at: nowStr,
-              note: `[${loc.name}] All ${lp.total} checkpoints approved (GPS ${dist}m).`
+              by: actorLabel,
+              at: new Date().toLocaleString(),
+              note: `[${track.toUpperCase()} - ${loc.name}] Approved.`
             });
           } else {
             locSt.status = "RECTIFIED_FOR_QA";
-            locSt.submittedAt = nowStr;
+            locSt.submittedAt = nowIso;
             insp.qaHistory.push({
               action: "RECTIFIED_FOR_QA",
               by: "Site Representative",
-              at: nowStr,
-              note: `[${loc.name}] Rectifications submitted to Quality Representative (GPS ${dist}m).`
+              at: new Date().toLocaleString(),
+              note: `[${track.toUpperCase()} - ${loc.name}] Rectifications submitted.`
             });
           }
           save();
@@ -986,7 +1460,7 @@
           render();
         };
       } else {
-        resBox.innerHTML = `<div class="alert alert-danger">✕ <strong>Outside Geofence!</strong> You are <strong>${dist}m</strong> away (limit: ${geo.radiusMeters}m). Submission blocked.</div>`;
+        resBox.innerHTML = `<div class="alert alert-danger">✕ <strong>Outside Tower Geofence!</strong> ${dist}m away (limit: ${geo.radiusMeters}m).</div>`;
         confirmBox.innerHTML = "";
       }
     }
@@ -995,14 +1469,14 @@
     document.getElementById("btn-gps-sim-out").onclick = () => evaluateCoords(geo.lat + 0.015, geo.lng + 0.008, "SIMULATED");
     document.getElementById("btn-gps-real").onclick = () => {
       if (!navigator.geolocation) {
-        document.getElementById("gps-result-box").innerHTML = `<div class="alert alert-warn">Geolocation not supported. Use a simulated preset.</div>`;
+        document.getElementById("gps-result-box").innerHTML = `<div class="alert alert-warn">Geolocation not supported. Use simulated preset.</div>`;
         return;
       }
       document.getElementById("gps-result-box").textContent = "Acquiring GPS coordinates...";
       navigator.geolocation.getCurrentPosition(
         (pos) => evaluateCoords(pos.coords.latitude, pos.coords.longitude, "REAL"),
         (err) => {
-          document.getElementById("gps-result-box").innerHTML = `<div class="alert alert-warn">GPS error (${esc(err.message)}). Use 'Simulate Inside Geofence' to test.</div>`;
+          document.getElementById("gps-result-box").innerHTML = `<div class="alert alert-warn">GPS error (${esc(err.message)}).</div>`;
         },
         { enableHighAccuracy: true, timeout: 8000 }
       );
@@ -1013,368 +1487,27 @@
     document.getElementById("gps-modal").classList.remove("open");
   };
 
-  // ================= 2. SITE REPRESENTATIVE VIEW (DECLARATION + ANOMALY RECTIFICATION) =================
-  function renderSiteRep(root) {
-    const insp = getActiveInspection();
-    if (!insp) return;
-    const unitChecklist = getUnitChecklist(insp.unitType);
-    const stats = getInspectionStats(insp);
-
-    const anomalyLocs = insp.siteDeclared
-      ? unitChecklist.filter((loc) => {
-          const st = Store.getLocationState(insp, loc.id).status;
-          return st === "ANOMALIES_SENT_TO_SITE" || st === "RECTIFIED_FOR_QA" || st === "APPROVED";
-        })
-      : [];
-
-    if (!ui.qaSelectedLocId || !anomalyLocs.find((l) => l.id === ui.qaSelectedLocId)) {
-      const pendingLoc = anomalyLocs.find((l) => Store.getLocationState(insp, l.id).status === "ANOMALIES_SENT_TO_SITE");
-      ui.qaSelectedLocId = pendingLoc?.id || anomalyLocs[0]?.id || "";
-    }
-    const selectedLoc = anomalyLocs.find((l) => l.id === ui.qaSelectedLocId) || null;
-
-    let html = `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Site Representative — Work Completion Declaration &amp; Anomaly Rectification</h2>
-            <div class="muted">Step 1: Declare &amp; sign that all work is complete to trigger QC inspection. Step 2: Rectify any anomalies sent by QC.</div>
-          </div>
-          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <select id="site-insp-select" style="width:auto; min-width:250px;">
-              ${state.inspections
-                .map((i) => {
-                  const s = getInspectionStats(i);
-                  return `<option value="${esc(i.id)}" ${i.id === insp.id ? "selected" : ""}>${esc(i.tower)} - Flat ${esc(
-                    i.flatNo
-                  )} (${esc(i.unitType)}) [${i.siteDeclared ? `${s.locsApproved}/${s.totalLocs} Approved` : "Pending Declaration"}]</option>`;
-                })
-                .join("")}
-            </select>
-            <button class="btn btn-outline btn-sm" id="btn-new-insp">+ New Flat Inspection</button>
-          </div>
-        </div>
-
-        <div class="grid-4">
-          <div>
-            <label class="field-label">Project</label>
-            <input type="text" id="hdr-project" value="${esc(insp.project)}" ${insp.siteDeclared ? "disabled" : ""} />
-          </div>
-          <div>
-            <label class="field-label">Unit Type (3 BHK / 4 BHK)</label>
-            <select id="hdr-unittype" ${insp.siteDeclared ? "disabled" : ""}>
-              <option value="3 BHK" ${insp.unitType === "3 BHK" ? "selected" : ""}>3 BHK (13 Locations)</option>
-              <option value="4 BHK" ${insp.unitType === "4 BHK" ? "selected" : ""}>4 BHK (18 Locations)</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label">Tower &amp; Flat No</label>
-            <div style="display:flex; gap:6px;">
-              <select id="hdr-tower" style="width:55%;" ${insp.siteDeclared ? "disabled" : ""}>
-                ${state.towers.map((t) => `<option value="${esc(t)}" ${insp.tower === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
-              </select>
-              <input type="text" id="hdr-flat" value="${esc(insp.flatNo)}" style="width:45%;" ${insp.siteDeclared ? "disabled" : ""} />
-            </div>
-          </div>
-          <div>
-            <label class="field-label">Date &amp; Declaration Status</label>
-            <div style="display:flex; gap:8px; align-items:center;">
-              <input type="date" id="hdr-date" value="${esc(insp.date)}" ${insp.siteDeclared ? "disabled" : ""} />
-              <span class="status-pill ${insp.siteDeclared ? "status-APPROVED" : "status-PENDING"}">${
-      insp.siteDeclared ? "Declared" : "Not Declared"
-    }</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    if (!insp.siteDeclared) {
-      html += `
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title">Work Completion Declaration</h3>
-            <span class="status-pill status-PENDING">Required to Trigger QC Inspection</span>
-          </div>
-          <div class="alert alert-info">
-            <strong>Declaration Statement:</strong> "All the civil, finishing, electrical, plumbing, and handover works for <strong>${esc(
-              insp.tower
-            )} - Flat ${esc(insp.flatNo)} (${esc(insp.unitType)})</strong> are completed. I declare and submit this unit for Quality Representative inspection."
-          </div>
-          <div class="grid-2" style="margin-bottom:14px;">
-            <div>
-              <label class="field-label">Site Representative Name / Signature</label>
-              <input type="text" id="decl-signature" placeholder="Type your full name as digital signature..." />
-            </div>
-            <div>
-              <label class="field-label">Remarks (Optional)</label>
-              <input type="text" id="decl-remarks" placeholder="Any handover readiness remarks..." />
-            </div>
-          </div>
-          <label style="display:inline-flex; align-items:center; gap:8px; font-size:14px; font-weight:600; margin-bottom:14px; cursor:pointer;">
-            <input type="checkbox" id="decl-checkbox" />
-            I declare that all work is done and sign for Quality Representative inspection.
-          </label>
-          <div>
-            <button class="btn btn-primary" id="btn-declare-submit">✍ Declare, Sign &amp; Submit to QC</button>
-          </div>
-        </div>
-      `;
-    } else {
-      html += `
-        <div class="alert alert-success">
-          ✓ <strong>Work Completion Declared &amp; Signed</strong> by <strong>${esc(insp.siteDeclaration?.signature)}</strong> on ${esc(
-        insp.siteDeclaration?.declaredAt
-      )}. Trigger sent to <strong>Quality Representative</strong> (${stats.locsApproved}/${stats.totalLocs} locations approved).
-        </div>
-      `;
-
-      if (anomalyLocs.length === 0) {
-        html += `<div class="card"><div class="muted">No anomalies have been sent by Quality Representative for this flat yet. Switch to <strong>Quality Representative</strong> to inspect locations.</div></div>`;
-      } else if (selectedLoc) {
-        const locState = Store.getLocationState(insp, selectedLoc.id);
-        const canRectify = locState.status === "ANOMALIES_SENT_TO_SITE";
-        const locPts = getLocPoints(selectedLoc);
-        const anomalies = locPts.filter(({ pt }) => {
-          const r = insp.responses[pt.id];
-          return r && (r.value === "NO" || r.qaStatus === "RETURNED" || r.siteRectified);
-        });
-        const pendingRectifyCount = anomalies.filter(({ pt }) => {
-          const r = insp.responses[pt.id];
-          return r.value === "NO" && !r.siteRectified;
-        }).length;
-
-        html += `
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">Anomalies Sent by Quality Representative</h3>
-            </div>
-            <div class="location-strip" style="margin-bottom:14px;">
-              ${anomalyLocs
-                .map((loc) => {
-                  const st = Store.getLocationState(insp, loc.id).status;
-                  return `<button class="loc-chip ${loc.id === selectedLoc.id ? "active" : ""} ${st === "APPROVED" ? "completed" : ""}" data-site-loc="${esc(loc.id)}">
-                    ${st === "APPROVED" ? "✓" : st === "RECTIFIED_FOR_QA" ? "⏳" : "↩"} ${esc(loc.name)} [${st}]
-                  </button>`;
-                })
-                .join("")}
-            </div>
-
-            ${anomalies
-              .map(({ item, pt }) => {
-                const r = insp.responses[pt.id];
-                const hasRectPhoto = r.siteRectificationPhotos && r.siteRectificationPhotos.length > 0;
-                const hasRectComment = (r.siteRectificationComment || "").trim().length > 0;
-                const readyToMark = hasRectPhoto && hasRectComment;
-
-                return `
-                  <div class="point-row ${r.siteRectified ? "is-yes" : "is-returned"}">
-                    <div class="point-top">
-                      <div class="point-text">
-                        <div class="tag-row">
-                          <span class="tag-param">Parameter: ${esc(pt.parameter || item.name)}</span>
-                          ${pt.defectCategory ? `<span class="tag-defect">Defect Category: ${esc(pt.defectCategory)}</span>` : ""}
-                        </div>
-                        <span class="sno-badge">#${pt.sno}</span>
-                        ${esc(pt.text)}
-                        ${
-                          r.siteRectified
-                            ? `<span class="status-pill status-APPROVED" style="margin-left:8px;">✓ Rectified</span>`
-                            : `<span class="status-pill status-ANOMALIES_SENT_TO_SITE" style="margin-left:8px;">⚠ Anomaly</span>`
-                        }
-                      </div>
-                      ${
-                        canRectify
-                          ? `<button class="btn ${r.siteRectified ? "btn-outline" : "btn-success"} btn-sm" data-mark-rectified="${esc(pt.id)}" ${
-                              !readyToMark && !r.siteRectified ? "disabled" : ""
-                            }>${r.siteRectified ? "Undo Rectified" : "✓ Mark Rectified"}</button>`
-                          : ""
-                      }
-                    </div>
-                    <div class="qa-feedback-box">
-                      <strong>Quality Rep Anomaly Comment:</strong> ${esc(r.comment || "-")}
-                      ${
-                        r.photos?.length
-                          ? `<div class="photo-gallery">${r.photos
-                              .map((ph, idx) => `<img src="${ph.dataUrl}" class="thumb-img" data-lightbox-title="QA Anomaly #${pt.sno} (${idx + 1})" />`)
-                              .join("")}</div>`
-                          : ""
-                      }
-                    </div>
-                    <div class="point-extra">
-                      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                        <strong style="font-size:12px;">Site Rep Rectification Photo(s) &amp; Comment</strong>
-                        ${
-                          canRectify
-                            ? `<button class="btn btn-outline btn-sm" data-add-rect-photo="${esc(pt.id)}">📷 + Add Rectification Photo (${
-                                r.siteRectificationPhotos?.length || 0
-                              })</button>`
-                            : ""
-                        }
-                      </div>
-                      ${
-                        r.siteRectificationPhotos?.length
-                          ? `<div class="photo-gallery">${r.siteRectificationPhotos
-                              .map((ph, idx) => `<img src="${ph.dataUrl}" class="thumb-img" data-lightbox-title="Rectification #${pt.sno} (${idx + 1})" />`)
-                              .join("")}</div>`
-                          : ""
-                      }
-                      <div style="margin-top:8px;">
-                        <textarea rows="2" placeholder="Describe rectification completed..." data-rect-comment="${esc(pt.id)}" ${
-                          !canRectify ? "disabled" : ""
-                        }>${esc(r.siteRectificationComment || "")}</textarea>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("")}
-          </div>
-        `;
-
-        if (canRectify) {
-          html += `
-            <div class="sticky-bar">
-              <div class="muted"><strong>${esc(selectedLoc.name)}:</strong> ${pendingRectifyCount} anomaly(s) remaining</div>
-              <button class="btn btn-primary" id="btn-site-submit-rect" ${pendingRectifyCount > 0 ? "disabled" : ""}>
-                📍 Verify GPS &amp; Submit Rectifications to Quality Rep
-              </button>
-            </div>
-          `;
-        }
-      }
-    }
-
-    root.innerHTML = html;
-
-    document.getElementById("site-insp-select").onchange = (e) => {
-      state.activeInspectionId = e.target.value;
-      ui.qaSelectedLocId = "";
-      save();
-      render();
-    };
-    document.getElementById("btn-new-insp").onclick = () => {
-      const flat = prompt("Enter Flat No (e.g., 1503):", "1503");
-      if (!flat) return;
-      const newInsp = Store.createEmptyInspection(insp.tower, flat.trim(), insp.unitType);
-      state.inspections.unshift(newInsp);
-      state.activeInspectionId = newInsp.id;
-      ui.qaSelectedLocId = "";
-      save();
-      render();
-    };
-
-    if (!insp.siteDeclared) {
-      document.getElementById("hdr-project").oninput = (e) => { insp.project = e.target.value; save(); };
-      document.getElementById("hdr-unittype").onchange = (e) => { insp.unitType = e.target.value; save(); render(); };
-      document.getElementById("hdr-tower").onchange = (e) => { insp.tower = e.target.value; save(); };
-      document.getElementById("hdr-flat").oninput = (e) => { insp.flatNo = e.target.value; save(); };
-      document.getElementById("hdr-date").onchange = (e) => { insp.date = e.target.value; save(); };
-
-      document.getElementById("btn-declare-submit").onclick = () => {
-        const sig = document.getElementById("decl-signature").value.trim();
-        const checked = document.getElementById("decl-checkbox").checked;
-        const remarks = document.getElementById("decl-remarks").value.trim();
-        if (!checked) { alert("Please check the declaration box."); return; }
-        if (!sig) { alert("Please enter your name/signature."); return; }
-        const nowStr = new Date().toLocaleString();
-        insp.siteDeclared = true;
-        insp.siteDeclaration = {
-          declaredBy: "Site Representative",
-          signature: sig,
-          remarks,
-          declaredAt: nowStr
-        };
-        insp.qaHistory.push({
-          action: "SITE_DECLARED_READY",
-          by: sig,
-          at: nowStr,
-          note: `Declared & signed work completion for ${insp.tower} - Flat ${insp.flatNo} (${insp.unitType}).`
-        });
-        ui.qaSelectedInspId = insp.id;
-        save();
-        render();
-      };
-    } else {
-      document.querySelectorAll("[data-site-loc]").forEach((btn) => {
-        btn.onclick = () => { ui.qaSelectedLocId = btn.dataset.siteLoc; render(); };
-      });
-      document.querySelectorAll("[data-lightbox-title]").forEach((img) => {
-        img.onclick = () => openPhotoLightbox(img.dataset.lightboxTitle, img.src);
-      });
-
-      if (selectedLoc && Store.getLocationState(insp, selectedLoc.id).status === "ANOMALIES_SENT_TO_SITE") {
-        document.querySelectorAll("[data-add-rect-photo]").forEach((btn) => {
-          btn.onclick = () => {
-            const ptId = btn.dataset.addRectPhoto;
-            openCameraModal(
-              "Capture Rectification Live Photo",
-              "Capture live photo evidence of the rectified snag.",
-              `Rectified (${ptId})`,
-              `${insp.tower} - Flat ${insp.flatNo}`,
-              (dataUrl) => {
-                const r = insp.responses[ptId];
-                r.siteRectificationPhotos = r.siteRectificationPhotos || [];
-                r.siteRectificationPhotos.push({ dataUrl, timestamp: new Date().toLocaleString() });
-                save();
-                render();
-              }
-            );
-          };
-        });
-
-        document.querySelectorAll("[data-rect-comment]").forEach((el) => {
-          el.oninput = () => {
-            const r = insp.responses[el.dataset.rectComment];
-            r.siteRectificationComment = el.value;
-            if (r.siteRectified && el.value.trim().length === 0) {
-              r.siteRectified = false;
-              r.value = "NO";
-              save();
-              render();
-              return;
-            }
-            save();
-            const btn = root.querySelector(`[data-mark-rectified="${el.dataset.rectComment}"]`);
-            if (btn && !r.siteRectified) {
-              btn.disabled = !(r.siteRectificationPhotos?.length > 0 && el.value.trim().length > 0);
-            }
-          };
-        });
-
-        document.querySelectorAll("[data-mark-rectified]").forEach((btn) => {
-          btn.onclick = () => {
-            const r = insp.responses[btn.dataset.markRectified];
-            r.siteRectified = !r.siteRectified;
-            r.value = r.siteRectified ? "YES" : "NO";
-            save();
-            render();
-          };
-        });
-
-        const submitRectBtn = document.getElementById("btn-site-submit-rect");
-        if (submitRectBtn) {
-          submitRectBtn.onclick = () => openGpsVerificationModal(insp, selectedLoc, "SITE_REP");
-        }
-      }
-    }
-  }
-
-  // ================= 3. TOWER-IN-CHARGE VIEW =================
+  // ================= 3. TOWER-IN-CHARGE VIEW (STREAMLINED PDF + TRADE-WISE EXCEL EXPORT) =================
   function renderTowerInCharge(root) {
     const role = state.roles.find((r) => r.id === "tower_incharge");
     const assigned = role?.assignedTowers || [];
     const visibleInspections = state.inspections.filter((i) => assigned.includes(i.tower));
+    const meta = window.PEARL_EXCEL_META || { parameters: [] };
 
     let html = `
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Tower-In-Charge — Assigned Tower Visibility &amp; PDF Download</h2>
-            <div class="muted">PDF is generated once <strong>ALL locations</strong> in a flat are approved by Quality Representative.</div>
+            <h2 class="card-title">Tower-In-Charge — Reports &amp; Trade-Wise Excel Export</h2>
+            <div class="muted">Streamlined Landscape Tabular PDF (snags &amp; rectifications only) and Trade-Wise Excel Export.</div>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <span class="status-pill status-SUBMITTED_TO_QA">Assigned Towers: ${esc(assigned.join(", ") || "None")}</span>
+            <label class="muted" style="font-size:12px;">Excel Trade Filter:</label>
+            <select id="tic-trade-filter" style="width:auto;">
+              <option value="ALL">All Trades / Parameters</option>
+              ${meta.parameters.map((p) => `<option value="${esc(p)}" ${ui.ticTradeFilter === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+            </select>
+            <span class="status-pill status-SUBMITTED_TO_QA">Assigned: ${esc(assigned.join(", ") || "None")}</span>
           </div>
         </div>
 
@@ -1382,38 +1515,33 @@
           <table>
             <thead>
               <tr>
-                <th>Project</th>
-                <th>Tower</th>
-                <th>Flat No</th>
-                <th>Unit Type</th>
-                <th>Locations Approved</th>
-                <th>PDF Report</th>
+                <th>Project &amp; Unit</th>
+                <th>Tower / Floor / Flat</th>
+                <th>Civil QC</th>
+                <th>MEP QC</th>
+                <th>Exports</th>
               </tr>
             </thead>
             <tbody>
               ${
                 visibleInspections.length === 0
-                  ? `<tr><td colspan="6" class="muted">No inspections found for your assigned towers.</td></tr>`
+                  ? `<tr><td colspan="5" class="muted">No inspections found for your assigned towers.</td></tr>`
                   : visibleInspections
                       .map((i) => {
                         const s = getInspectionStats(i);
-                        const ready = s.locsApproved === s.totalLocs && s.totalLocs > 0;
+                        const ready = s.bothApprovedLocs === s.totalLocs && s.totalLocs > 0;
                         return `
                           <tr>
-                            <td>${esc(i.project)}</td>
-                            <td><strong>${esc(i.tower)}</strong></td>
-                            <td>${esc(i.flatNo)}</td>
-                            <td>${esc(i.unitType)}</td>
-                            <td>
-                              <span class="status-pill ${ready ? "status-APPROVED" : "status-PENDING"}">
-                                ${s.locsApproved} / ${s.totalLocs} Locations Approved
-                              </span>
-                            </td>
-                            <td>
+                            <td><strong>${esc(i.project)}</strong><div class="muted">${esc(i.unitType)}</div></td>
+                            <td><strong>${esc(i.tower)}</strong> • ${esc(i.floor)} • Flat ${esc(i.flatNo)}</td>
+                            <td><span class="status-pill ${s.civil.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.civil.locsApproved}/${s.totalLocs} Locs</span></td>
+                            <td><span class="status-pill ${s.mep.locsApproved === s.totalLocs ? "status-APPROVED" : "status-PENDING"}">${s.mep.locsApproved}/${s.totalLocs} Locs</span></td>
+                            <td style="white-space:nowrap;">
                               ${
                                 ready
-                                  ? `<button class="btn btn-primary btn-sm" data-pdf-insp="${esc(i.id)}">📄 Download PDF</button>`
-                                  : `<span class="muted">PDF unlocks when all ${s.totalLocs} locations are approved</span>`
+                                  ? `<button class="btn btn-primary btn-sm" data-pdf-insp="${esc(i.id)}">📄 Tabular PDF</button>
+                                     <button class="btn btn-success btn-sm" data-xls-insp="${esc(i.id)}">📊 Export Excel</button>`
+                                  : `<span class="muted">Unlocks when Civil &amp; MEP approve all ${s.totalLocs} locs</span>`
                               }
                             </td>
                           </tr>
@@ -1429,38 +1557,113 @@
 
     root.innerHTML = html;
 
+    document.getElementById("tic-trade-filter").onchange = (e) => {
+      ui.ticTradeFilter = e.target.value;
+    };
+
     document.querySelectorAll("[data-pdf-insp]").forEach((btn) => {
       btn.onclick = () => {
         const insp = state.inspections.find((i) => i.id === btn.dataset.pdfInsp);
-        if (insp) generateAndPrintPdf(insp);
+        if (insp) {
+          const blob = window.HandoverPdf.generateHandoverPdfBlob(insp, getUnitChecklist(insp.unitType));
+          downloadBlob(blob, `AURO_Snag_Report_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}.pdf`);
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-xls-insp]").forEach((btn) => {
+      btn.onclick = () => {
+        const insp = state.inspections.find((i) => i.id === btn.dataset.xlsInsp);
+        if (insp) exportTradeWiseExcel(insp, ui.ticTradeFilter);
       };
     });
   }
 
-  function generateAndPrintPdf(insp) {
-    const unitChecklist = getUnitChecklist(insp.unitType);
-    const stats = getInspectionStats(insp);
-    const firstLocState = unitChecklist[0] ? Store.getLocationState(insp, unitChecklist[0].id) : {};
-    const pdfInsp = {
-      ...insp,
-      status: "APPROVED",
-      approvedAt: firstLocState.approvedAt || new Date().toLocaleString(),
-      gpsVerification: firstLocState.gpsVerification || null
-    };
-    const blob = window.HandoverPdf.generateHandoverPdfBlob(pdfInsp, unitChecklist, stats);
+  function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const safeTower = insp.tower.replace(/\s+/g, "_");
-    const safeFlat = insp.flatNo.replace(/[^a-zA-Z0-9_-]/g, "_");
     a.href = url;
-    a.download = `AURO_Pearl_${safeTower}_Flat_${safeFlat}.pdf`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  // ================= 4. QUALITY HEAD VIEW =================
+  function exportTradeWiseExcel(insp, tradeFilter) {
+    const unitChecklist = getUnitChecklist(insp.unitType);
+    const rows = [];
+    ["civil", "mep"].forEach((track) => {
+      const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
+      unitChecklist.forEach((loc) => {
+        getLocPoints(loc).forEach(({ item, pt }) => {
+          const r = insp.responses[Store.getRespKey(track, pt.id)];
+          if (!r) return;
+          const isSnag = r.hadAnomaly || r.value === "NO" || r.value === "NA" || r.siteRectified || (r.photos && r.photos.length > 0);
+          if (!isSnag) return;
+          const param = pt.parameter || item.name;
+          if (tradeFilter !== "ALL" && param !== tradeFilter) return;
+          rows.push({
+            location: loc.name,
+            parameter: `${param} (${pt.defectCategory || "-"})`,
+            desc: `#${pt.sno} ${pt.text} | QC: ${r.comment || "-"} | Site: ${r.siteRectificationComment || "-"}`,
+            issuedBy: r.issuedBy || trackLabel,
+            issueDate: r.issueDate ? r.issueDate.slice(0, 10) : "-",
+            anomalyPhoto: r.photos?.length ? `Captured (${r.photos.length})` : "None",
+            rectPhoto: r.siteRectificationPhotos?.length ? `Captured (${r.siteRectificationPhotos.length})` : (r.siteRectificationStatus || "None"),
+            revCount: `R${r.revision || 0}`,
+            closureDate: r.closureDate ? r.closureDate.slice(0, 10) : "Open",
+            tat: formatTat(r.issueDate, r.closureDate)
+          });
+        });
+      });
+    });
+
+    const tableRows = rows
+      .map(
+        (rw) => `<tr>
+          <td>${esc(rw.location)}</td>
+          <td>${esc(rw.parameter)}</td>
+          <td>${esc(rw.desc)}</td>
+          <td>${esc(rw.issuedBy)}</td>
+          <td>${esc(rw.issueDate)}</td>
+          <td>${esc(rw.anomalyPhoto)}</td>
+          <td>${esc(rw.rectPhoto)}</td>
+          <td>${esc(rw.revCount)}</td>
+          <td>${esc(rw.closureDate)}</td>
+          <td>${esc(rw.tat)}</td>
+        </tr>`
+      )
+      .join("");
+
+    const htmlDoc = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+      <head><meta charset="UTF-8" /></head>
+      <body>
+        <h3>AURO REALTY — Trade-Wise Snag Export (${esc(insp.project)} | ${esc(insp.tower)} | ${esc(insp.floor)} | Flat ${esc(insp.flatNo)} | Trade: ${esc(tradeFilter)})</h3>
+        <table border="1" cellpadding="5" cellspacing="0">
+          <tr style="background:#1e3a8a; color:#ffffff; font-weight:bold;">
+            <th>Location</th>
+            <th>Parameter / Category</th>
+            <th>Defect Description</th>
+            <th>Issued By</th>
+            <th>Issue Date (R0)</th>
+            <th>Anomaly Photo</th>
+            <th>Rectification Photo</th>
+            <th>Revision Count</th>
+            <th>Closure Date</th>
+            <th>Turnaround Time (TAT)</th>
+          </tr>
+          ${tableRows || `<tr><td colspan="10">No snags matching filter "${esc(tradeFilter)}".</td></tr>`}
+        </table>
+      </body>
+      </html>
+    `;
+    const blob = new Blob([htmlDoc], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    downloadBlob(blob, `AURO_TradeWise_Snags_${insp.tower.replace(/\s+/g, "_")}_Flat_${insp.flatNo}_${tradeFilter.replace(/\W+/g, "_")}.xls`);
+  }
+
+  // ================= 4. QUALITY HEAD VIEW (APPROVES NEW ROOMS & CHECKLIST POINTS) =================
   function renderQualityHead(root) {
     const pending = state.changeRequests.filter((r) => r.status === "PENDING");
     const history = state.changeRequests.filter((r) => r.status !== "PENDING");
@@ -1469,35 +1672,25 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Quality Head — Checklist Change Approval Queue</h2>
-            <div class="muted">Additions or modifications to Checklist Items or Points requested by Site Admin require your approval before going live.</div>
+            <h2 class="card-title">Quality Head — Room &amp; Checklist Addition Approvals</h2>
+            <div class="muted">New room/area folders and checklist point additions requested by Site Admin require your approval.</div>
           </div>
           <span class="status-pill status-PENDING">${pending.length} Pending</span>
         </div>
 
         ${
           pending.length === 0
-            ? `<div class="muted">No pending checklist change requests from Site Admin.</div>`
+            ? `<div class="muted">No pending requests from Site Admin.</div>`
             : `<div class="table-wrap">
                 <table>
-                  <thead>
-                    <tr>
-                      <th>Type</th>
-                      <th>Unit / Location / Item</th>
-                      <th>Old Value</th>
-                      <th>Proposed New Value</th>
-                      <th>Requested</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
+                  <thead><tr><th>Type</th><th>Unit / Room / Parameter</th><th>Proposed Addition</th><th>Requested</th><th>Actions</th></tr></thead>
                   <tbody>
                     ${pending
                       .map(
                         (req) => `
                         <tr>
                           <td><strong>${esc(req.type)}</strong></td>
-                          <td>${esc(req.unitType || "3 BHK")} → ${esc(req.locationName)}${req.itemName ? ` → ${esc(req.itemName)}` : ""}</td>
-                          <td class="muted">${esc(req.oldText || "—")}</td>
+                          <td>${esc(req.unitType)} → ${esc(req.locationName)}${req.itemName ? ` → ${esc(req.itemName)}` : ""}</td>
                           <td><strong>${esc(req.newText)}</strong></td>
                           <td>${esc(req.requestedAt)}</td>
                           <td style="white-space:nowrap;">
@@ -1514,20 +1707,20 @@
       </div>
 
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Processed Change Requests (${history.length})</h3></div>
+        <div class="card-header"><h3 class="card-title">Processed Requests (${history.length})</h3></div>
         ${
           history.length === 0
             ? `<div class="muted">No processed requests yet.</div>`
             : `<div class="table-wrap">
                 <table>
-                  <thead><tr><th>Type</th><th>Unit / Location / Item</th><th>New Value</th><th>Status</th><th>Reviewed At</th></tr></thead>
+                  <thead><tr><th>Type</th><th>Unit / Room</th><th>Addition</th><th>Status</th><th>Reviewed At</th></tr></thead>
                   <tbody>
                     ${history
                       .map(
                         (req) => `
                         <tr>
                           <td>${esc(req.type)}</td>
-                          <td>${esc(req.unitType || "3 BHK")} → ${esc(req.locationName)}${req.itemName ? ` → ${esc(req.itemName)}` : ""}</td>
+                          <td>${esc(req.unitType)} → ${esc(req.locationName)}</td>
                           <td>${esc(req.newText)}</td>
                           <td><span class="status-pill status-${esc(req.status)}">${esc(req.status)}</span></td>
                           <td>${esc(req.reviewedAt)}</td>
@@ -1547,7 +1740,17 @@
       btn.onclick = () => {
         const req = state.changeRequests.find((r) => r.id === btn.dataset.qhApprove);
         if (!req) return;
-        applyChecklistChangeRequest(req);
+        const unitList = getUnitChecklist(req.unitType);
+        if (req.type === "ADD_ROOM") {
+          unitList.push({ id: Store.uid("loc"), name: req.newText, items: [{ id: Store.uid("item"), name: "Flooring", points: [] }] });
+        } else if (req.type === "ADD_POINT") {
+          const loc = unitList.find((l) => l.id === req.locationId);
+          const it = loc?.items.find((i) => i.id === req.itemId);
+          if (it) {
+            const maxSno = unitList.flatMap((l) => getLocPoints(l)).reduce((m, x) => Math.max(m, x.pt.sno), 0);
+            it.points.push({ id: Store.uid("cp"), sno: maxSno + 1, parameter: it.name, defectCategory: req.defectCategory || "Misc", text: req.newText });
+          }
+        }
         req.status = "APPROVED";
         req.reviewedAt = new Date().toLocaleString();
         save();
@@ -1567,39 +1770,18 @@
     });
   }
 
-  function applyChecklistChangeRequest(req) {
-    const unitList = getUnitChecklist(req.unitType || "3 BHK");
-    const loc = unitList.find((l) => l.id === req.locationId);
-    if (!loc) return;
-    if (req.type === "ADD_ITEM") {
-      loc.items.push({ id: Store.uid("item"), name: req.newText, points: [] });
-    } else if (req.type === "EDIT_ITEM") {
-      const it = loc.items.find((i) => i.id === req.itemId);
-      if (it) it.name = req.newText;
-    } else if (req.type === "ADD_POINT") {
-      const it = loc.items.find((i) => i.id === req.itemId);
-      if (it) {
-        const maxSno = unitList.flatMap((l) => getLocPoints(l)).reduce((m, x) => Math.max(m, x.pt.sno), 0);
-        it.points.push({ id: Store.uid("cp"), sno: maxSno + 1, parameter: it.name, defectCategory: "Custom", text: req.newText });
-      }
-    } else if (req.type === "EDIT_POINT") {
-      const it = loc.items.find((i) => i.id === req.itemId);
-      const pt = it?.points.find((p) => p.id === req.pointId);
-      if (pt) pt.text = req.newText;
-    }
-  }
-
-  // ================= 5. SITE ADMIN VIEW =================
+  // ================= 5. SITE ADMIN VIEW (ADD-ONLY CUSTOMIZATION + TOWER GEOFENCE 75m-500m) =================
   function renderSiteAdmin(root) {
     const pendingCount = state.changeRequests.filter((r) => r.status === "PENDING").length;
     const unitList = getUnitChecklist(ui.adminUnitType);
+    const meta = window.PEARL_EXCEL_META || { defectCategories: ["Misc"] };
 
     let html = `
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Site Admin — Configuration &amp; Master Data</h2>
-            <div class="muted">Manage Locations, Roles, Geofence, and request Parameter/Question changes (sent to Quality Head for approval).</div>
+            <h2 class="card-title">Site Admin — Project &amp; Checklist Configuration</h2>
+            <div class="muted">Add new room/area folders or new checklist points (gated by Quality Head approval; standard corporate points cannot be deleted).</div>
           </div>
           <div style="display:flex; gap:8px; align-items:center;">
             <select id="admin-unit-select" style="width:auto;">
@@ -1611,11 +1793,10 @@
         </div>
 
         <div class="tabs">
-          <button class="tab-btn ${ui.adminTab === "locations" ? "active" : ""}" data-admin-tab="locations">Locations</button>
-          <button class="tab-btn ${ui.adminTab === "items" ? "active" : ""}" data-admin-tab="items">Name of Items (QH Approval)</button>
-          <button class="tab-btn ${ui.adminTab === "points" ? "active" : ""}" data-admin-tab="points">Checklist Points (QH Approval)</button>
+          <button class="tab-btn ${ui.adminTab === "locations" ? "active" : ""}" data-admin-tab="locations">Add Room / Area Folders (QH Approval)</button>
+          <button class="tab-btn ${ui.adminTab === "points" ? "active" : ""}" data-admin-tab="points">Add Checklist Points (QH Approval)</button>
           <button class="tab-btn ${ui.adminTab === "roles" ? "active" : ""}" data-admin-tab="roles">Roles &amp; Towers</button>
-          <button class="tab-btn ${ui.adminTab === "geofence" ? "active" : ""}" data-admin-tab="geofence">Geofence Config</button>
+          <button class="tab-btn ${ui.adminTab === "geofence" ? "active" : ""}" data-admin-tab="geofence">Tower Geofence (75m–500m)</button>
         </div>
         <div id="admin-tab-content"></div>
       </div>
@@ -1636,123 +1817,34 @@
 
     if (ui.adminTab === "locations") {
       content.innerHTML = `
+        <div class="alert alert-info">Adding a new room/area folder (e.g., Second Kitchen or Extra Bedroom in duplexes) requires <strong>Quality Head Approval</strong>.</div>
         <div style="display:flex; gap:8px; margin-bottom:14px;">
-          <input type="text" id="admin-new-loc" placeholder="New Location Name (e.g., Terrace Garden)" />
-          <button class="btn btn-primary" id="btn-admin-add-loc">+ Add Location</button>
+          <input type="text" id="admin-new-loc" placeholder="New Room / Area Name (e.g., Second Kitchen, Duplex Bedroom)..." />
+          <button class="btn btn-primary" id="btn-admin-add-loc">Request Add Room</button>
         </div>
         <table>
-          <thead><tr><th>Location Name (${esc(ui.adminUnitType)})</th><th>Parameters</th><th>Questions</th><th>Action</th></tr></thead>
+          <thead><tr><th>Room / Area (${esc(ui.adminUnitType)})</th><th>Parameters</th><th>Questions</th></tr></thead>
           <tbody>
-            ${unitList
-              .map(
-                (loc) => `
-                <tr>
-                  <td><strong>${esc(loc.name)}</strong></td>
-                  <td>${loc.items.length}</td>
-                  <td>${getLocPoints(loc).length}</td>
-                  <td><button class="btn btn-outline btn-sm" data-rename-loc="${esc(loc.id)}">Rename</button></td>
-                </tr>`
-              )
-              .join("")}
+            ${unitList.map((loc) => `<tr><td><strong>${esc(loc.name)}</strong></td><td>${loc.items.length}</td><td>${getLocPoints(loc).length}</td></tr>`).join("")}
           </tbody>
         </table>
       `;
       document.getElementById("btn-admin-add-loc").onclick = () => {
         const name = document.getElementById("admin-new-loc").value.trim();
         if (!name) return;
-        unitList.push({ id: Store.uid("loc"), name, items: [] });
-        save();
-        render();
-      };
-      content.querySelectorAll("[data-rename-loc]").forEach((btn) => {
-        btn.onclick = () => {
-          const loc = unitList.find((l) => l.id === btn.dataset.renameLoc);
-          const next = prompt("Rename Location:", loc.name);
-          if (next && next.trim()) {
-            loc.name = next.trim();
-            save();
-            render();
-          }
-        };
-      });
-    } else if (ui.adminTab === "items") {
-      const loc = unitList.find((l) => l.id === ui.adminLocId) || unitList[0];
-      ui.adminLocId = loc?.id || "";
-      content.innerHTML = `
-        <div class="alert alert-info">Adding or modifying an Item / Parameter name sends an <strong>Approval Request to Quality Head</strong>.</div>
-        <div class="grid-2" style="margin-bottom:14px;">
-          <div>
-            <label class="field-label">Select Location</label>
-            <select id="admin-item-loc">
-              ${unitList.map((l) => `<option value="${esc(l.id)}" ${l.id === loc?.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}
-            </select>
-          </div>
-          <div>
-            <label class="field-label">Propose New Item / Parameter Name</label>
-            <div style="display:flex; gap:8px;">
-              <input type="text" id="admin-new-item" placeholder="e.g., Smart Home Panel" />
-              <button class="btn btn-primary" id="btn-admin-add-item">Request Add</button>
-            </div>
-          </div>
-        </div>
-        <table>
-          <thead><tr><th>Item / Parameter</th><th>Checkpoints</th><th>Action</th></tr></thead>
-          <tbody>
-            ${(loc?.items || [])
-              .map(
-                (it) => `
-                <tr>
-                  <td><strong>${esc(it.name)}</strong></td>
-                  <td>${it.points.length}</td>
-                  <td><button class="btn btn-outline btn-sm" data-edit-item="${esc(it.id)}">Request Rename</button></td>
-                </tr>`
-              )
-              .join("")}
-          </tbody>
-        </table>
-      `;
-      document.getElementById("admin-item-loc").onchange = (e) => { ui.adminLocId = e.target.value; render(); };
-      document.getElementById("btn-admin-add-item").onclick = () => {
-        const name = document.getElementById("admin-new-item").value.trim();
-        if (!name || !loc) return;
         state.changeRequests.unshift({
           id: Store.uid("req"),
-          type: "ADD_ITEM",
+          type: "ADD_ROOM",
           unitType: ui.adminUnitType,
-          locationId: loc.id,
-          locationName: loc.name,
+          locationName: name,
           newText: name,
           status: "PENDING",
           requestedAt: new Date().toLocaleString()
         });
         save();
-        alert("Request sent to Quality Head for approval!");
+        alert("New room folder request sent to Quality Head!");
         render();
       };
-      content.querySelectorAll("[data-edit-item]").forEach((btn) => {
-        btn.onclick = () => {
-          const it = loc.items.find((i) => i.id === btn.dataset.editItem);
-          const next = prompt("Propose new Item Name (requires Quality Head approval):", it.name);
-          if (next && next.trim() && next.trim() !== it.name) {
-            state.changeRequests.unshift({
-              id: Store.uid("req"),
-              type: "EDIT_ITEM",
-              unitType: ui.adminUnitType,
-              locationId: loc.id,
-              locationName: loc.name,
-              itemId: it.id,
-              itemName: it.name,
-              oldText: it.name,
-              newText: next.trim(),
-              status: "PENDING",
-              requestedAt: new Date().toLocaleString()
-            });
-            save();
-            alert("Rename request sent to Quality Head!");
-            render();
-          }
-        };
-      });
     } else if (ui.adminTab === "points") {
       const loc = unitList.find((l) => l.id === ui.adminLocId) || unitList[0];
       ui.adminLocId = loc?.id || "";
@@ -1760,34 +1852,28 @@
       ui.adminItemId = item?.id || "";
 
       content.innerHTML = `
-        <div class="alert alert-info">Adding or modifying Checklist Points sends an <strong>Approval Request to Quality Head</strong>.</div>
+        <div class="alert alert-info">Add new checklist questions (gated by <strong>Quality Head Approval</strong>). Existing corporate questions are locked against deletion.</div>
         <div class="grid-2" style="margin-bottom:12px;">
           <div>
-            <label class="field-label">Location</label>
+            <label class="field-label">Room / Area</label>
             <select id="admin-pt-loc">${unitList.map((l) => `<option value="${esc(l.id)}" ${l.id === loc?.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
           </div>
           <div>
-            <label class="field-label">Parameter / Item</label>
+            <label class="field-label">Parameter</label>
             <select id="admin-pt-item">${(loc?.items || []).map((i) => `<option value="${esc(i.id)}" ${i.id === item?.id ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select>
           </div>
         </div>
-        <div style="display:flex; gap:8px; margin-bottom:14px;">
-          <input type="text" id="admin-new-pt" placeholder="Propose new checklist question..." />
-          <button class="btn btn-primary" id="btn-admin-add-pt">Request Add Point</button>
+        <div class="grid-2" style="margin-bottom:14px;">
+          <input type="text" id="admin-new-pt" placeholder="New checklist question..." />
+          <div style="display:flex; gap:8px;">
+            <select id="admin-new-defect">${meta.defectCategories.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("")}</select>
+            <button class="btn btn-primary" id="btn-admin-add-pt" style="white-space:nowrap;">Request Add Point</button>
+          </div>
         </div>
         <table>
-          <thead><tr><th>S.No</th><th>Checklist Question</th><th>Action</th></tr></thead>
+          <thead><tr><th>S.No</th><th>Question</th><th>Defect Category</th></tr></thead>
           <tbody>
-            ${(item?.points || [])
-              .map(
-                (pt) => `
-                <tr>
-                  <td>#${pt.sno}</td>
-                  <td>${esc(pt.text)}</td>
-                  <td><button class="btn btn-outline btn-sm" data-edit-pt="${esc(pt.id)}">Request Edit</button></td>
-                </tr>`
-              )
-              .join("")}
+            ${(item?.points || []).map((pt) => `<tr><td>#${pt.sno}</td><td>${esc(pt.text)}</td><td>${esc(pt.defectCategory)}</td></tr>`).join("")}
           </tbody>
         </table>
       `;
@@ -1795,6 +1881,7 @@
       document.getElementById("admin-pt-item").onchange = (e) => { ui.adminItemId = e.target.value; render(); };
       document.getElementById("btn-admin-add-pt").onclick = () => {
         const text = document.getElementById("admin-new-pt").value.trim();
+        const defectCategory = document.getElementById("admin-new-defect").value;
         if (!text || !loc || !item) return;
         state.changeRequests.unshift({
           id: Store.uid("req"),
@@ -1804,45 +1891,21 @@
           locationName: loc.name,
           itemId: item.id,
           itemName: item.name,
+          defectCategory,
           newText: text,
           status: "PENDING",
           requestedAt: new Date().toLocaleString()
         });
         save();
-        alert("Checklist point addition sent to Quality Head!");
+        alert("New checklist point request sent to Quality Head!");
         render();
       };
-      content.querySelectorAll("[data-edit-pt]").forEach((btn) => {
-        btn.onclick = () => {
-          const pt = item.points.find((p) => p.id === btn.dataset.editPt);
-          const next = prompt("Propose updated checklist question (requires Quality Head approval):", pt.text);
-          if (next && next.trim() && next.trim() !== pt.text) {
-            state.changeRequests.unshift({
-              id: Store.uid("req"),
-              type: "EDIT_POINT",
-              unitType: ui.adminUnitType,
-              locationId: loc.id,
-              locationName: loc.name,
-              itemId: item.id,
-              itemName: item.name,
-              pointId: pt.id,
-              oldText: pt.text,
-              newText: next.trim(),
-              status: "PENDING",
-              requestedAt: new Date().toLocaleString()
-            });
-            save();
-            alert("Checklist point edit sent to Quality Head!");
-            render();
-          }
-        };
-      });
     } else if (ui.adminTab === "roles") {
       const ticRole = state.roles.find((r) => r.id === "tower_incharge");
       content.innerHTML = `
         <div class="grid-2" style="margin-bottom:14px;">
           <div>
-            <label class="field-label">Add New Custom Role</label>
+            <label class="field-label">Add Custom Role</label>
             <div style="display:flex; gap:8px;">
               <input type="text" id="admin-new-role" placeholder="e.g., Project Director" />
               <button class="btn btn-primary" id="btn-admin-add-role">+ Add Role</button>
@@ -1862,45 +1925,19 @@
           </div>
         </div>
         <table>
-          <thead><tr><th>Role Name</th><th>Description</th><th>Action</th></tr></thead>
+          <thead><tr><th>Role Name</th><th>Description</th></tr></thead>
           <tbody>
-            ${state.roles
-              .map(
-                (r) => `
-                <tr>
-                  <td><strong>${esc(r.name)}</strong></td>
-                  <td class="muted">${esc(r.description)}</td>
-                  <td><button class="btn btn-outline btn-sm" data-rename-role="${esc(r.id)}">Modify</button></td>
-                </tr>`
-              )
-              .join("")}
+            ${state.roles.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td class="muted">${esc(r.description)}</td></tr>`).join("")}
           </tbody>
         </table>
       `;
       document.getElementById("btn-admin-add-role").onclick = () => {
         const name = document.getElementById("admin-new-role").value.trim();
         if (!name) return;
-        state.roles.push({
-          id: Store.uid("role"),
-          name,
-          code: name.toUpperCase().replace(/\s+/g, "_"),
-          description: "Custom role added by Site Admin",
-          builtIn: false
-        });
+        state.roles.push({ id: Store.uid("role"), name, code: name.toUpperCase().replace(/\s+/g, "_"), description: "Custom role", builtIn: false });
         save();
         render();
       };
-      content.querySelectorAll("[data-rename-role]").forEach((btn) => {
-        btn.onclick = () => {
-          const r = state.roles.find((x) => x.id === btn.dataset.renameRole);
-          const next = prompt("Modify Role Name:", r.name);
-          if (next && next.trim()) {
-            r.name = next.trim();
-            save();
-            render();
-          }
-        };
-      });
       content.querySelectorAll("[data-tic-tower]").forEach((cb) => {
         cb.onchange = () => {
           const t = cb.dataset.ticTower;
@@ -1911,40 +1948,145 @@
         };
       });
     } else if (ui.adminTab === "geofence") {
-      const g = state.geofence;
       content.innerHTML = `
-        <div class="grid-2">
-          <div>
-            <label class="field-label">Project Name</label>
-            <input type="text" id="geo-name" value="${esc(g.projectName)}" />
-          </div>
-          <div>
-            <label class="field-label">Allowed Radius (meters)</label>
-            <input type="number" id="geo-radius" value="${esc(g.radiusMeters)}" min="10" max="10000" />
-          </div>
-          <div>
-            <label class="field-label">Target Latitude</label>
-            <input type="number" step="0.0001" id="geo-lat" value="${esc(g.lat)}" />
-          </div>
-          <div>
-            <label class="field-label">Target Longitude</label>
-            <input type="number" step="0.0001" id="geo-lng" value="${esc(g.lng)}" />
-          </div>
-        </div>
-        <div style="margin-top:14px;">
-          <button class="btn btn-primary" id="btn-save-geo">Save Geofence Configuration</button>
-        </div>
+        <div class="alert alert-info">Tower-level GPS geofencing (radius between <strong>75m and 500m</strong>).</div>
+        <table>
+          <thead><tr><th>Tower</th><th>Latitude</th><th>Longitude</th><th>Radius (75–500m)</th><th>Save</th></tr></thead>
+          <tbody>
+            ${state.towers
+              .map((t) => {
+                const g = state.towerGeofences[t] || { lat: 17.4435, lng: 78.3772, radiusMeters: 250 };
+                return `
+                  <tr>
+                    <td><strong>${esc(t)}</strong></td>
+                    <td><input type="number" step="0.0001" id="geo-lat-${esc(t)}" value="${esc(g.lat)}" /></td>
+                    <td><input type="number" step="0.0001" id="geo-lng-${esc(t)}" value="${esc(g.lng)}" /></td>
+                    <td><input type="number" min="75" max="500" id="geo-rad-${esc(t)}" value="${esc(g.radiusMeters)}" /></td>
+                    <td><button class="btn btn-primary btn-sm" data-save-tgeo="${esc(t)}">Save</button></td>
+                  </tr>
+                `;
+              })
+              .join("")}
+          </tbody>
+        </table>
       `;
-      document.getElementById("btn-save-geo").onclick = () => {
-        state.geofence.projectName = document.getElementById("geo-name").value.trim() || "Auro Realty - Pearl";
-        state.geofence.radiusMeters = Number(document.getElementById("geo-radius").value) || 250;
-        state.geofence.lat = Number(document.getElementById("geo-lat").value) || 17.4435;
-        state.geofence.lng = Number(document.getElementById("geo-lng").value) || 78.3772;
-        save();
-        alert("Geofence configuration saved!");
-        render();
-      };
+      content.querySelectorAll("[data-save-tgeo]").forEach((btn) => {
+        btn.onclick = () => {
+          const t = btn.dataset.saveTgeo;
+          const rad = Math.min(500, Math.max(75, Number(document.getElementById(`geo-rad-${t}`).value) || 250));
+          state.towerGeofences[t] = {
+            lat: Number(document.getElementById(`geo-lat-${t}`).value) || 17.4435,
+            lng: Number(document.getElementById(`geo-lng-${t}`).value) || 78.3772,
+            radiusMeters: rad
+          };
+          save();
+          alert(`Saved ${t} geofence (Radius: ${rad}m)`);
+          render();
+        };
+      });
     }
+  }
+
+  // ================= 6. OPERATIONAL & MONTHLY KPI DASHBOARD =================
+  function renderDashboard(root) {
+    let totalPointsChecked = 0;
+    let r0Cleared = 0;
+    let pendingCivilLocs = 0;
+    let pendingMepLocs = 0;
+    let totalTatHrs = 0;
+    let closedSnags = 0;
+
+    state.inspections.forEach((insp) => {
+      const unitLocs = getUnitChecklist(insp.unitType);
+      unitLocs.forEach((loc) => {
+        if (Store.getTrackState(insp, loc.id, "civil").status !== "APPROVED") pendingCivilLocs++;
+        if (Store.getTrackState(insp, loc.id, "mep").status !== "APPROVED") pendingMepLocs++;
+      });
+      Object.values(insp.responses || {}).forEach((r) => {
+        if (r && r.value) {
+          totalPointsChecked++;
+          if ((r.revision || 0) === 0 && !r.hadAnomaly && (r.value === "YES" || r.value === "NA")) {
+            r0Cleared++;
+          }
+          if (r.issueDate && r.closureDate) {
+            totalTatHrs += Math.max(0, (new Date(r.closureDate) - new Date(r.issueDate)) / 3600000);
+            closedSnags++;
+          }
+        }
+      });
+    });
+
+    const ftrPct = totalPointsChecked > 0 ? ((r0Cleared / totalPointsChecked) * 100).toFixed(1) : "100.0";
+    const avgTat = closedSnags > 0 ? `${(totalTatHrs / closedSnags / 24).toFixed(1)} days` : "N/A";
+
+    root.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📊 Operational &amp; Monthly QMS KPI Dashboard</h2>
+            <div class="muted">Real-time visibility across Flat-Wise Status, Pending Civil vs. MEP Inspections, Turnaround Time (TAT), and First-Time-Right (R0) Efficiency.</div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">First-Time-Right (R0) Efficiency</div>
+            <div class="kpi-value" style="color:var(--success);">${ftrPct}%</div>
+            <div class="muted">${r0Cleared} / ${totalPointsChecked} points cleared in R0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Pending Civil QC Locations</div>
+            <div class="kpi-value" style="color:var(--primary);">${pendingCivilLocs}</div>
+            <div class="muted">Across ${state.inspections.length} flats</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Pending MEP QC Locations</div>
+            <div class="kpi-value" style="color:var(--warning);">${pendingMepLocs}</div>
+            <div class="muted">Parallel MEP track</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg Snag Turnaround Time (TAT)</div>
+            <div class="kpi-value">${avgTat}</div>
+            <div class="muted">Based on ${closedSnags} closed snag(s)</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Flat-Wise &amp; Location-Wise Status</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Project &amp; Unit</th>
+                <th>Tower / Floor / Flat</th>
+                <th>Site Declaration</th>
+                <th>Civil QC Status</th>
+                <th>MEP QC Status</th>
+                <th>Open Snags</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${state.inspections
+                .map((i) => {
+                  const s = getInspectionStats(i);
+                  return `
+                    <tr>
+                      <td><strong>${esc(i.project)}</strong> (${esc(i.unitType)})</td>
+                      <td>${esc(i.tower)} • ${esc(i.floor)} • Flat ${esc(i.flatNo)}</td>
+                      <td><span class="status-pill ${i.siteDeclared ? "status-APPROVED" : "status-PENDING"}">${i.siteDeclared ? "Declared" : "Pending"}</span></td>
+                      <td>${s.civil.locsApproved}/${s.totalLocs} Approved</td>
+                      <td>${s.mep.locsApproved}/${s.totalLocs} Approved</td>
+                      <td>Civil: ${s.civil.no} | MEP: ${s.mep.no}</td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
   }
 
   function render() {
@@ -1953,15 +2095,15 @@
     const roleId = state.activeRoleId;
 
     if (roleId === "site_rep") renderSiteRep(root);
-    else if (roleId === "quality_rep") renderQualityRep(root);
+    else if (roleId === "civil_qc") renderQcTrack(root, "civil");
+    else if (roleId === "mep_qc") renderQcTrack(root, "mep");
     else if (roleId === "tower_incharge") renderTowerInCharge(root);
     else if (roleId === "quality_head") renderQualityHead(root);
     else if (roleId === "site_admin") renderSiteAdmin(root);
+    else if (roleId === "dashboard") renderDashboard(root);
     else {
       const custom = state.roles.find((r) => r.id === roleId);
-      root.innerHTML = `<div class="card"><h2 class="card-title">${esc(custom?.name || "Custom Role")}</h2><p class="muted">${esc(
-        custom?.description || ""
-      )}</p></div>`;
+      root.innerHTML = `<div class="card"><h2 class="card-title">${esc(custom?.name || "Custom Role")}</h2><p class="muted">${esc(custom?.description || "")}</p></div>`;
     }
   }
 
