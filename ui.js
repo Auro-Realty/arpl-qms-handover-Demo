@@ -1554,7 +1554,9 @@
                 r.revisionHistory = r.revisionHistory || [];
                 if (!r.revisionHistory.some((h) => h.revision === revIdx)) {
                   const statusLabel = r.value === "NO" ? (revIdx === 0 ? "Rejected (NO)" : "Not Complied (NO)") : r.value === "NA" ? "Closed (N/A)" : "Closed (YES)";
-                  const photoUrl = r.value === "NO" ? r.photos?.[r.photos.length - 1]?.dataUrl : r.siteRectificationPhotos?.[r.siteRectificationPhotos.length - 1]?.dataUrl;
+                  const anomUrl = r.photos?.[r.photos.length - 1]?.dataUrl || r.photos?.[0]?.dataUrl || null;
+                  const rectUrl = r.siteRectificationPhotos?.[r.siteRectificationPhotos.length - 1]?.dataUrl || null;
+                  const photoUrl = r.value === "NO" ? anomUrl : rectUrl;
                   r.revisionHistory.push({
                     revision: revIdx,
                     cycleId: cycleObj.cycleId,
@@ -1563,7 +1565,11 @@
                     tatSeconds,
                     status: statusLabel,
                     inspector: actorLabel,
+                    startGps: cycleObj.startGps,
+                    geofenceVerified: true,
                     comment: r.value === "NO" ? (r.qaReinspectNote || r.comment) : (r.siteRectificationComment || r.qaReinspectNote || "Closed"),
+                    anomalyPhotoDataUrl: anomUrl,
+                    rectificationPhotoDataUrl: rectUrl,
                     photoDataUrl: photoUrl || null
                   });
                 }

@@ -278,7 +278,11 @@
                     tatSeconds: 2700,
                     status: "Rejected (NO)",
                     inspector: issuedBy,
+                    startGps: { lat: 17.4436, lng: 78.3773 },
+                    geofenceVerified: true,
                     comment: qcComment,
+                    anomalyPhotoDataUrl: anomPhoto,
+                    rectificationPhotoDataUrl: null,
                     photoDataUrl: anomPhoto
                   },
                   {
@@ -288,7 +292,11 @@
                     tatSeconds: 1800,
                     status: "Closed (YES)",
                     inspector: issuedBy,
+                    startGps: { lat: 17.4436, lng: 78.3773 },
+                    geofenceVerified: true,
                     comment: "Re-grouted and cleaned uniformly. Verified on site.",
+                    anomalyPhotoDataUrl: anomPhoto,
+                    rectificationPhotoDataUrl: rectPhoto,
                     photoDataUrl: rectPhoto
                   }
                 ]

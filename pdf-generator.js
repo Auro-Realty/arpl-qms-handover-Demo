@@ -1,5 +1,7 @@
-// Pure-JS PDF 1.4 Binary Generator (Landscape A4 Tabular Snag & Multi-Revision TAT Report)
-// Renders full immutable revision history (R0, R1, ... Rn) for every snag item with real calculated TAT.
+// Pure-JS PDF 1.4 Binary Generator (Landscape A4 Normalized Inspection_Revision_Logs Format)
+// Matches the normalized Excel Inspection_Revision_Logs layout: one row per revision cycle (R0, R1, R2...)
+// with Snag_ID, Location, Track, Revision, Start/End Timestamps, TAT (Min & Fmt), GPS & Geofence,
+// Inspector, Status, Comments, and embedded Anomaly & Rectification JPEG thumbnails.
 
 (function () {
   const encoder = new TextEncoder();
@@ -47,7 +49,12 @@
     const lines = [];
     let cur = "";
     for (const w of words) {
-      if ((cur + " " + w).trim().length > maxChars) {
+      if (w.length > maxChars) {
+        if (cur) { lines.push(cur); cur = ""; }
+        for (let k = 0; k < w.length; k += maxChars) {
+          lines.push(w.slice(k, k + maxChars));
+        }
+      } else if ((cur + " " + w).trim().length > maxChars) {
         if (cur) lines.push(cur);
         cur = w;
       } else {
@@ -61,15 +68,17 @@
   function fmtDur(sec) {
     if (window.HandoverStore?.formatDurationSec) return window.HandoverStore.formatDurationSec(sec);
     if (sec === null || sec === undefined || isNaN(sec)) return "-";
-    const m = Math.floor(sec / 60);
+    const s = Math.round(sec);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
     if (m < 60) return `${m}m`;
     const h = Math.floor(m / 60);
     return `${h}h ${m % 60}m`;
   }
 
-  function fmtTs(iso) {
+  function fmtTsFull(iso) {
     if (!iso) return "-";
-    return iso.replace("T", " ").slice(0, 16);
+    return iso.replace("T", " ").slice(0, 19);
   }
 
   function generateHandoverPdfBlob(insp, checklist) {
@@ -97,7 +106,7 @@
     let curOps = [];
     let y = PAGE_H - MARGIN;
 
-    function drawText(x, yPos, text, font = "F1", size = 8.5, rgb = [0.06, 0.09, 0.16]) {
+    function drawText(x, yPos, text, font = "F1", size = 7.2, rgb = [0.06, 0.09, 0.16]) {
       curOps.push(`BT /${font} ${size} Tf ${rgb[0]} ${rgb[1]} ${rgb[2]} rg ${x.toFixed(1)} ${yPos.toFixed(1)} Td (${pdfStr(text)}) Tj ET`);
     }
 
@@ -113,14 +122,19 @@
       curOps.push(`q ${w.toFixed(1)} 0 0 ${h.toFixed(1)} ${x.toFixed(1)} ${yBottom.toFixed(1)} cm /${img.name} Do Q`);
     }
 
+    // Normalized columns matching Inspection_Revision_Logs (total = 786 pt)
     const cols = [
-      { label: "Location", w: 72 },
-      { label: "Parameter / Defect", w: 96 },
-      { label: "Defect & Multi-Revision Audit Trail (R0, R1...)", w: 226 },
-      { label: "Track / Issued By", w: 76 },
-      { label: "Work & Total TAT", w: 124 },
-      { label: "Anomaly Photo", w: 96 },
-      { label: "Rectification Photo", w: 96 }
+      { label: "Snag", w: 34 },
+      { label: "Location / Track", w: 66 },
+      { label: "Rev", w: 26 },
+      { label: "Start -> End Timestamp", w: 82 },
+      { label: "TAT (Min/Fmt)", w: 52 },
+      { label: "GPS & Geofence", w: 68 },
+      { label: "Inspector", w: 64 },
+      { label: "Status", w: 64 },
+      { label: "Comments & Defect", w: 150 },
+      { label: "Anomaly Photo", w: 90 },
+      { label: "Rectification Photo", w: 90 }
     ];
 
     function drawTableHeader() {
@@ -128,7 +142,7 @@
       drawRect(MARGIN, y - hdrH, CONTENT_W, hdrH, [0.12, 0.25, 0.55], [0.12, 0.25, 0.55]);
       let x = MARGIN;
       cols.forEach((c) => {
-        drawText(x + 4, y - 13, c.label, "F2", 8, [1, 1, 1]);
+        drawText(x + 3, y - 13, c.label, "F2", 7, [1, 1, 1]);
         x += c.w;
       });
       y -= hdrH;
@@ -138,7 +152,14 @@
       if (curOps.length > 0) pages.push(curOps.join("\n"));
       curOps = [];
       y = PAGE_H - MARGIN;
-      drawText(MARGIN, 14, `AURO REALTY | Multi-Revision Snag & TAT Report (AR/QA/CL/03/77) | ${insp.project} | ${insp.tower} - ${insp.floor} - Flat ${insp.flatNo} | Page ${pages.length + 1}`, "F1", 7.5, [0.45, 0.45, 0.45]);
+      drawText(
+        MARGIN,
+        14,
+        `AURO REALTY | Inspection_Revision_Logs Report (AR/QA/CL/03/77) | ${insp.project} | ${insp.tower} - ${insp.floor} - Flat ${insp.flatNo} | Page ${pages.length + 1}`,
+        "F1",
+        7.2,
+        [0.45, 0.45, 0.45]
+      );
       if (withTableHeader) drawTableHeader();
     }
 
@@ -146,17 +167,58 @@
       if (y - needed < MARGIN + 18) newPage(withTableHeader);
     }
 
-    const snagRows = [];
+    // Flatten into 1 normalized row per revision cycle (R0, R1, R2...)
+    const revRows = [];
     ["civil", "mep"].forEach((track) => {
-      const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
+      const trackCode = track === "civil" ? "CIVIL_QC" : "MEP_QC";
       (checklist || []).forEach((loc) => {
+        const locCycles = (insp.inspectionCycles || []).filter((c) => c.locationId === loc.id && c.track === track);
         (loc.items || []).forEach((item) => {
           (item.points || []).forEach((pt) => {
             const r = insp.responses?.[`${track}_${pt.id}`];
             if (!r) return;
             const isSnag = r.hadAnomaly || r.value === "NO" || r.value === "NA" || r.siteRectified || (r.revisionHistory && r.revisionHistory.length > 0);
             if (!isSnag) return;
-            snagRows.push({ trackLabel, loc, item, pt, r });
+
+            const hist = Array.isArray(r.revisionHistory) && r.revisionHistory.length > 0
+              ? r.revisionHistory
+              : [{
+                  revision: r.revision || 0,
+                  startTimestamp: r.issueDate,
+                  endTimestamp: r.closureDate,
+                  tatSeconds: 0,
+                  status: r.value === "YES" ? "Closed (YES)" : r.value === "NA" ? "Closed (N/A)" : "Rejected (NO)",
+                  inspector: r.issuedBy || trackCode,
+                  comment: r.comment || "-",
+                  anomalyPhotoDataUrl: r.photos?.[0]?.dataUrl || null,
+                  rectificationPhotoDataUrl: r.siteRectificationPhotos?.[0]?.dataUrl || null
+                }];
+
+            hist.forEach((h) => {
+              const cyc = locCycles.find((c) => c.cycleId === h.cycleId || c.revisionIndex === h.revision) || {};
+              const gps = h.startGps || cyc.startGps || null;
+              const anomData = h.anomalyPhotoDataUrl || r.photos?.[0]?.dataUrl || null;
+              const rectData = h.rectificationPhotoDataUrl || (h.revision > 0 ? r.siteRectificationPhotos?.[0]?.dataUrl : null) || null;
+              revRows.push({
+                snagId: `#${pt.sno}`,
+                location: loc.name,
+                trackCode,
+                rev: `R${h.revision}`,
+                startTs: fmtTsFull(h.startTimestamp),
+                endTs: fmtTsFull(h.endTimestamp),
+                tatMins: h.tatSeconds ? (Number(h.tatSeconds) / 60).toFixed(1) : "0.0",
+                tatFmt: fmtDur(h.tatSeconds),
+                lat: gps?.lat !== undefined ? Number(gps.lat).toFixed(5) : "-",
+                lng: gps?.lng !== undefined ? Number(gps.lng).toFixed(5) : "-",
+                geoOk: gps ? "TRUE" : "FALSE",
+                inspector: h.inspector || r.issuedBy || trackCode,
+                status: h.status || "-",
+                comment: h.comment || "-",
+                defectText: `${pt.parameter || item.name}: ${pt.text}`,
+                anomData,
+                rectData
+              });
+            });
           });
         });
       });
@@ -166,79 +228,91 @@
 
     newPage(false);
     drawRect(MARGIN, y - 42, CONTENT_W, 42, [0.06, 0.09, 0.16], null);
-    drawText(MARGIN + 10, y - 16, "AURO REALTY PRIVATE LIMITED — MULTI-REVISION SNAG & TAT REPORT", "F2", 12, [1, 1, 1]);
+    drawText(MARGIN + 10, y - 16, "AURO REALTY PRIVATE LIMITED — INSPECTION REVISION LOGS REPORT", "F2", 12, [1, 1, 1]);
     drawText(
       MARGIN + 10,
       y - 31,
-      `${insp.project} | ${insp.unitType} | ${insp.tower} | ${insp.floor} | Flat ${insp.flatNo} | Snags: ${snagRows.length} | Overall Civil TAT: ${fmtDur(overall.overallCivilSec)} | Overall MEP TAT: ${fmtDur(overall.overallMepSec)} | Final TAT: ${fmtDur(overall.finalUnitSec)}`,
+      `${insp.project} | ${insp.unitType} | ${insp.tower} | ${insp.floor} | Flat ${insp.flatNo} | Revision Rows: ${revRows.length} | Overall Civil TAT: ${fmtDur(overall.overallCivilSec)} | Overall MEP TAT: ${fmtDur(overall.overallMepSec)} | Final TAT: ${fmtDur(overall.finalUnitSec)}`,
       "F1",
-      8,
+      7.8,
       [0.85, 0.9, 0.98]
     );
     y -= 50;
 
-    if (snagRows.length === 0) {
+    if (revRows.length === 0) {
       drawRect(MARGIN, y - 36, CONTENT_W, 36, [0.94, 0.99, 0.95], [0.5, 0.85, 0.6]);
       drawText(MARGIN + 12, y - 22, "Zero snags raised. All checkpoints cleared on First-Time-Right (R0) across Civil QC and MEP QC.", "F2", 10, [0.08, 0.45, 0.2]);
       y -= 46;
     } else {
       drawTableHeader();
-      snagRows.forEach(({ trackLabel, loc, item, pt, r }, idx) => {
-        const anomImg = r.photos?.[0] ? registerImage(r.photos[0].dataUrl) : null;
-        const rectImg = r.siteRectificationPhotos?.[0] ? registerImage(r.siteRectificationPhotos[0].dataUrl) : null;
+      revRows.forEach((rw, idx) => {
+        const anomImg = rw.anomData ? registerImage(rw.anomData) : null;
+        const rectImg = rw.rectData ? registerImage(rw.rectData) : null;
 
-        const hist = Array.isArray(r.revisionHistory) && r.revisionHistory.length > 0
-          ? r.revisionHistory
-          : [{ revision: r.revision || 0, startTimestamp: r.issueDate, endTimestamp: r.closureDate, tatSeconds: 0, status: r.value === "YES" ? "Closed (YES)" : "Open", comment: r.comment }];
-
-        const lines = [
-          ...wrapText(`#${pt.sno} ${pt.text}`, 46)
+        const cLines = [
+          ...wrapText(rw.comment, 34).slice(0, 3),
+          ...wrapText(rw.defectText, 34).slice(0, 2)
         ];
-        hist.forEach((h) => {
-          lines.push(`Cycle R${h.revision}: ${fmtTs(h.startTimestamp)} -> ${fmtTs(h.endTimestamp)} | TAT: ${fmtDur(h.tatSeconds)} | ${h.status}`);
-          if (h.comment) lines.push(...wrapText(`   Note: ${h.comment}`, 44).slice(0, 1));
-        });
-
-        const workSec = hist.reduce((sum, h) => sum + (Number(h.tatSeconds) || 0), 0);
-        const totalSpanSec = r.issueDate && r.closureDate ? Math.max(0, Math.round((new Date(r.closureDate) - new Date(r.issueDate)) / 1000)) : null;
-
-        const rowH = Math.max(anomImg || rectImg ? 58 : 36, lines.length * 9.5 + 10);
+        const rowH = Math.max(anomImg || rectImg ? 54 : 34, cLines.length * 9 + 10);
         ensureSpace(rowH + 2, true);
 
         const bg = idx % 2 === 0 ? [1, 1, 1] : [0.98, 0.985, 0.995];
         drawRect(MARGIN, y - rowH, CONTENT_W, rowH, bg, [0.82, 0.85, 0.9]);
 
         let x = MARGIN;
-        wrapText(loc.name, 13).slice(0, 3).forEach((ln, li) => drawText(x + 4, y - 12 - li * 10, ln, "F2", 7.8));
+        // 1. Snag_ID
+        drawText(x + 3, y - 12, rw.snagId, "F2", 7.5);
         x += cols[0].w;
 
-        drawText(x + 4, y - 12, (pt.parameter || item.name).slice(0, 18), "F2", 7.5, [0.12, 0.25, 0.55]);
-        wrapText(pt.defectCategory || "", 18).slice(0, 2).forEach((ln, li) => drawText(x + 4, y - 22 - li * 9, ln, "F1", 7.2, [0.45, 0.25, 0.05]));
+        // 2. Location / Track
+        wrapText(rw.location, 12).slice(0, 2).forEach((ln, li) => drawText(x + 3, y - 12 - li * 9, ln, "F2", 7.1));
+        drawText(x + 3, y - 31, rw.trackCode, "F1", 6.8, [0.12, 0.25, 0.55]);
         x += cols[1].w;
 
-        lines.forEach((ln, li) => {
-          const isCycle = ln.startsWith("Cycle R");
-          drawText(x + 4, y - 11 - li * 9.5, ln, li === 0 || isCycle ? "F2" : "F1", 7.1, isCycle ? [0.12, 0.25, 0.55] : [0.06, 0.09, 0.16]);
-        });
+        // 3. Revision_Index
+        drawText(x + 5, y - 12, rw.rev, "F2", 7.8, [0.12, 0.25, 0.55]);
         x += cols[2].w;
 
-        drawText(x + 4, y - 12, trackLabel, "F2", 7.8);
-        drawText(x + 4, y - 23, (r.issuedBy || trackLabel).slice(0, 16), "F1", 7);
+        // 4. Start -> End
+        drawText(x + 3, y - 12, rw.startTs, "F1", 6.6);
+        drawText(x + 3, y - 22, rw.endTs, "F1", 6.6);
         x += cols[3].w;
 
-        const stStr = r.value === "YES" ? "Closed (YES)" : r.value === "NA" ? "Closed (N/A)" : r.qaStatus === "NOT_COMPLIED" ? "Not Complied" : "Open (NO)";
-        const stColor = r.value === "YES" || r.value === "NA" ? [0.08, 0.5, 0.2] : [0.75, 0.1, 0.1];
-        drawText(x + 4, y - 12, `Rev: R${r.revision || 0} | ${stStr}`, "F2", 7.5, stColor);
-        drawText(x + 4, y - 23, `Work Time: ${fmtDur(workSec)}`, "F2", 7.5);
-        drawText(x + 4, y - 34, `Total TAT: ${totalSpanSec !== null ? fmtDur(totalSpanSec) : "Open"}`, "F1", 7.2);
+        // 5. TAT (Min / Fmt)
+        drawText(x + 3, y - 12, `${rw.tatMins}m`, "F1", 7.1);
+        drawText(x + 3, y - 23, rw.tatFmt, "F2", 7.6);
         x += cols[4].w;
 
-        if (anomImg) drawImage(anomImg, x + 6, y - rowH + 4, 84, rowH - 8);
-        else drawText(x + 28, y - 26, "No Photo", "F1", 7, [0.55, 0.55, 0.6]);
+        // 6. GPS & Geofence
+        drawText(x + 3, y - 12, rw.lat, "F1", 6.8);
+        drawText(x + 3, y - 21, rw.lng, "F1", 6.8);
+        drawText(x + 3, y - 31, `Geo: ${rw.geoOk}`, "F2", 6.8, rw.geoOk === "TRUE" ? [0.08, 0.5, 0.2] : [0.75, 0.1, 0.1]);
         x += cols[5].w;
 
-        if (rectImg) drawImage(rectImg, x + 6, y - rowH + 4, 84, rowH - 8);
-        else drawText(x + 18, y - 26, r.siteRectificationStatus === "Rectification Done Later" ? "Deferred" : "No Photo", "F1", 7, [0.55, 0.55, 0.6]);
+        // 7. Inspector
+        wrapText(rw.inspector, 12).slice(0, 3).forEach((ln, li) => drawText(x + 3, y - 12 - li * 9, ln, "F1", 6.8));
+        x += cols[6].w;
+
+        // 8. Status
+        const stColor = rw.status.includes("Closed") ? [0.08, 0.5, 0.2] : [0.75, 0.1, 0.1];
+        wrapText(rw.status, 12).slice(0, 2).forEach((ln, li) => drawText(x + 3, y - 12 - li * 9, ln, "F2", 7, stColor));
+        x += cols[7].w;
+
+        // 9. Comments & Defect
+        cLines.forEach((ln, li) => {
+          const isComment = li < wrapText(rw.comment, 34).slice(0, 3).length;
+          drawText(x + 3, y - 11 - li * 9, ln, isComment ? "F2" : "F1", 6.8, isComment ? [0.06, 0.09, 0.16] : [0.35, 0.4, 0.48]);
+        });
+        x += cols[8].w;
+
+        // 10. Anomaly Photo
+        if (anomImg) drawImage(anomImg, x + 5, y - rowH + 4, 80, rowH - 8);
+        else drawText(x + 28, y - 26, "None", "F1", 6.8, [0.55, 0.55, 0.6]);
+        x += cols[9].w;
+
+        // 11. Rectification Photo
+        if (rectImg) drawImage(rectImg, x + 5, y - rowH + 4, 80, rowH - 8);
+        else drawText(x + 28, y - 26, "None", "F1", 6.8, [0.55, 0.55, 0.6]);
 
         let vx = MARGIN;
         cols.forEach((c) => {
