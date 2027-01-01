@@ -135,7 +135,7 @@ body {
 /* Main Layout */
 .container {
   max-width: 1220px;
-  margin: 20px auto 80px;
+  margin: 20px auto 115px;
   padding: 0 16px;
 }
 
@@ -344,6 +344,7 @@ canvas.sig-pad {
   text-transform: uppercase;
 }
 .status-APPROVED { background: #dcfce7; color: #15803d; }
+.status-DEFERRED { background: #fef3c7; color: #92400e; }
 .status-PENDING { background: #fef3c7; color: #b45309; }
 .status-REJECTED { background: #fee2e2; color: #b91c1c; }
 

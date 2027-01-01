@@ -4,7 +4,7 @@
 // Tower-level GPS geofencing, and Quality Head approval gating.
 
 (function () {
-  const STORAGE_KEY = "auro_handover_pearl_v8";
+  const STORAGE_KEY = "auro_handover_pearl_v9";
 
   function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -103,12 +103,37 @@
       note: "",
       siteDeclared: false,
       siteDeclaration: null,
+      checklistSnapshot: null,
+      photoStore: {}, // Deduplicated { [photoId]: dataUrl }
       locationPhotos: {},
       locationStates: {},
       inspectionCycles: [], // Immutable array of completed/active cycles across all locations & revisions
       responses: {},
       qaHistory: []
     };
+  }
+
+  function storePhoto(insp, dataUrl) {
+    if (!dataUrl) return null;
+    if (!dataUrl.startsWith("data:")) return dataUrl; // already a photoId
+    if (!insp.photoStore) insp.photoStore = {};
+    for (const [k, v] of Object.entries(insp.photoStore)) {
+      if (v === dataUrl) return k;
+    }
+    const id = uid("ph");
+    insp.photoStore[id] = dataUrl;
+    return id;
+  }
+
+  function getPhoto(insp, ref) {
+    if (!ref) return null;
+    if (typeof ref === "string" && ref.startsWith("data:")) return ref;
+    return insp?.photoStore?.[ref] || null;
+  }
+
+  function getInspChecklist(state, insp) {
+    if (insp?.checklistSnapshot && Array.isArray(insp.checklistSnapshot)) return insp.checklistSnapshot;
+    return state?.checklists?.[insp?.unitType || "3 BHK"] || [];
   }
 
   function getTrackState(insp, locId, track) {
@@ -182,6 +207,7 @@
     insp.towerInChargeApprovedAt = "2026-12-30T12:00:00";
     insp.towerInChargeApprovedBy = "Tower-In-Charge";
     insp.siteDeclared = true;
+    insp.checklistSnapshot = clone(unitLocs);
     insp.siteDeclaration = {
       declaredBy: "Site Representative",
       signatureDataUrl: null,
@@ -370,7 +396,11 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) return JSON.parse(raw);
     } catch (e) {
-      console.warn("Failed to parse saved state, resetting:", e);
+      console.warn("Corrupted saved state detected, preserving backup before reset:", e);
+      try {
+        const bad = localStorage.getItem(STORAGE_KEY);
+        if (bad) localStorage.setItem(`${STORAGE_KEY}_corrupt_backup`, bad);
+      } catch (_) {}
     }
     const fresh = buildInitialState();
     saveState(fresh);
@@ -379,9 +409,12 @@
 
   function saveState(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const json = JSON.stringify(state);
+      localStorage.setItem(STORAGE_KEY, json);
+      return { ok: true, sizeKB: Math.round(json.length / 1024) };
     } catch (e) {
       console.warn("localStorage quota warning:", e);
+      return { ok: false, error: e.message || "Storage quota exceeded", sizeKB: 0 };
     }
   }
 
@@ -395,6 +428,9 @@
     saveState,
     resetDemoState,
     createEmptyInspection,
+    storePhoto,
+    getPhoto,
+    getInspChecklist,
     getTrackState,
     getRespKey,
     isTrackApprovedForFlat,
