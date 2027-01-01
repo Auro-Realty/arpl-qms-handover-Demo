@@ -1,10 +1,10 @@
 // AURO REALTY - Pearl Handover Snag Inspection Application Logic
-// 5-level hierarchy (Project -> Unit Type -> Tower -> Floor -> Flat),
-// Parallel Civil QC + MEP QC inspection tracks, R0/R1/R2 revision tracking,
-// Tower-level GPS geofencing (75m-500m), and Quality Head approval gating.
+// 5-level hierarchy, Parallel Civil QC + MEP QC tracks,
+// Immutable inspection_cycles (R0, R1, ... Rn) with Start/End GPS & TAT tracking,
+// Tower-level GPS geofencing, and Quality Head approval gating.
 
 (function () {
-  const STORAGE_KEY = "auro_handover_pearl_v6";
+  const STORAGE_KEY = "auro_handover_pearl_v8";
 
   function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -25,7 +25,21 @@
     return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
   }
 
-  function generateSimulatedPhoto(label, sublabel = "") {
+  function formatDurationSec(sec) {
+    if (sec === null || sec === undefined || isNaN(sec) || sec < 0) return "-";
+    const s = Math.round(sec);
+    if (s < 60) return `${s}s`;
+    const mins = Math.floor(s / 60);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hrs < 24) return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
+    const days = Math.floor(hrs / 24);
+    const remH = hrs % 24;
+    return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+  }
+
+  function generateSimulatedPhoto(label, sublabel = "", gpsText = "") {
     const canvas = document.createElement("canvas");
     canvas.width = 360;
     canvas.height = 220;
@@ -41,41 +55,35 @@
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.lineWidth = 1;
     for (let x = 0; x < 360; x += 30) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 220);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 220); ctx.stroke();
     }
     for (let y = 0; y < 220; y += 30) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(360, y);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(360, y); ctx.stroke();
     }
 
     ctx.strokeStyle = "rgba(56, 189, 248, 0.65)";
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(95, 45, 170, 95);
+    ctx.strokeRect(95, 38, 170, 92);
 
     ctx.fillStyle = "#ef4444";
-    ctx.fillRect(14, 14, 56, 20);
+    ctx.fillRect(14, 12, 56, 20);
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold 11px sans-serif";
-    ctx.fillText("LIVE", 24, 28);
+    ctx.fillText("LIVE", 24, 26);
 
     ctx.fillStyle = "#f8fafc";
     ctx.font = "bold 13px sans-serif";
-    ctx.fillText(label.slice(0, 38), 14, 168);
+    ctx.fillText(label.slice(0, 38), 14, 158);
 
     if (sublabel) {
       ctx.fillStyle = "#94a3b8";
       ctx.font = "11px sans-serif";
-      ctx.fillText(sublabel.slice(0, 48), 14, 186);
+      ctx.fillText(sublabel.slice(0, 48), 14, 175);
     }
 
     ctx.fillStyle = "#38bdf8";
-    ctx.font = "10px monospace";
-    ctx.fillText(`AURO REALTY QA | ${new Date().toLocaleString()}`, 14, 206);
+    ctx.font = "9.5px monospace";
+    ctx.fillText(`AURO QMS | ${new Date().toLocaleString()}${gpsText ? " | " + gpsText : ""}`.slice(0, 56), 14, 198);
 
     return canvas.toDataURL("image/jpeg", 0.55);
   }
@@ -90,12 +98,15 @@
       flatNo,
       date: new Date().toISOString().slice(0, 10),
       completionDate: "",
+      towerInChargeApprovedAt: null,
+      towerInChargeApprovedBy: null,
       note: "",
       siteDeclared: false,
       siteDeclaration: null,
-      locationPhotos: {}, // { [`${track}_${locId}`]: { dataUrl, timestamp } }
-      locationStates: {}, // { [locId]: { civil: {...}, mep: {...} } }
-      responses: {}, // { [`${track}_${ptId}`]: { value, photos, comment, revision, issueDate, closureDate, issuedBy, siteRectificationStatus, ... } }
+      locationPhotos: {},
+      locationStates: {},
+      inspectionCycles: [], // Immutable array of completed/active cycles across all locations & revisions
+      responses: {},
       qaHistory: []
     };
   }
@@ -106,6 +117,11 @@
     if (!insp.locationStates[locId][track]) {
       insp.locationStates[locId][track] = {
         status: "DRAFT", // DRAFT | ANOMALIES_SENT_TO_SITE | RECTIFIED_FOR_QA | APPROVED
+        activeRevisionIndex: 0,
+        activeCycleId: null,
+        activeStartTimestamp: null,
+        activeStartGps: null,
+        activeStartPhoto: null,
         gpsVerification: null,
         submittedAt: null,
         approvedAt: null
@@ -127,12 +143,44 @@
     return isTrackApprovedForFlat(insp, unitChecklist, "civil") && isTrackApprovedForFlat(insp, unitChecklist, "mep");
   }
 
+  function computeOverallTats(insp, unitChecklist) {
+    const cycles = insp.inspectionCycles || [];
+    const civilCycles = cycles.filter((c) => c.track === "civil" && c.startTimestamp);
+    const mepCycles = cycles.filter((c) => c.track === "mep" && c.startTimestamp);
+
+    const minCivilStart = civilCycles.length ? Math.min(...civilCycles.map((c) => new Date(c.startTimestamp).getTime())) : null;
+    const minMepStart = mepCycles.length ? Math.min(...mepCycles.map((c) => new Date(c.startTimestamp).getTime())) : null;
+    const minAllStart = minCivilStart && minMepStart ? Math.min(minCivilStart, minMepStart) : minCivilStart || minMepStart;
+
+    let maxCivilApp = null;
+    let maxMepApp = null;
+    if (isTrackApprovedForFlat(insp, unitChecklist, "civil")) {
+      const times = unitChecklist.map((l) => getTrackState(insp, l.id, "civil").approvedAt).filter(Boolean).map((t) => new Date(t).getTime());
+      if (times.length) maxCivilApp = Math.max(...times);
+    }
+    if (isTrackApprovedForFlat(insp, unitChecklist, "mep")) {
+      const times = unitChecklist.map((l) => getTrackState(insp, l.id, "mep").approvedAt).filter(Boolean).map((t) => new Date(t).getTime());
+      if (times.length) maxMepApp = Math.max(...times);
+    }
+
+    const overallCivilSec = minCivilStart && maxCivilApp ? Math.max(0, Math.round((maxCivilApp - minCivilStart) / 1000)) : null;
+    const overallMepSec = minMepStart && maxMepApp ? Math.max(0, Math.round((maxMepApp - minMepStart) / 1000)) : null;
+    const finalEndMs = insp.towerInChargeApprovedAt
+      ? new Date(insp.towerInChargeApprovedAt).getTime()
+      : (maxCivilApp && maxMepApp ? Math.max(maxCivilApp, maxMepApp) : null);
+    const finalUnitSec = minAllStart && finalEndMs ? Math.max(0, Math.round((finalEndMs - minAllStart) / 1000)) : null;
+
+    return { overallCivilSec, overallMepSec, finalUnitSec };
+  }
+
   function createSeedApprovedInspection(pearlChecklist, tower, floor, flatNo, unitType) {
     const unitLocs = pearlChecklist[unitType] || [];
     const insp = createEmptyInspection(tower, floor, flatNo, unitType);
     insp.id = `insp_seed_${flatNo}_${tower.replace(/\s+/g, "")}`;
     insp.date = "2026-12-28";
     insp.completionDate = "2026-12-30";
+    insp.towerInChargeApprovedAt = "2026-12-30T12:00:00";
+    insp.towerInChargeApprovedBy = "Tower-In-Charge";
     insp.siteDeclared = true;
     insp.siteDeclaration = {
       declaredBy: "Site Representative",
@@ -145,48 +193,105 @@
     ["civil", "mep"].forEach((track) => {
       const issuedBy = track === "civil" ? "Civil QC Representative" : "MEP QC Representative";
       unitLocs.forEach((loc, lIdx) => {
-        insp.locationPhotos[`${track}_${loc.id}`] = {
-          dataUrl: generateSimulatedPhoto(`${track.toUpperCase()}: ${loc.name}`, `${tower} - ${flatNo}`),
-          timestamp: "2026-12-28 10:15:00"
-        };
+        const r0Start = "2026-12-28T10:00:00";
+        const r0End = "2026-12-28T10:45:00"; // 45m
+        const r1Start = "2026-12-30T11:00:00";
+        const r1End = "2026-12-30T11:30:00"; // 30m
+
+        const startPhoto = generateSimulatedPhoto(`${track.toUpperCase()} Start: ${loc.name}`, `${tower} - ${flatNo}`, "17.4436, 78.3773");
+        insp.locationPhotos[`${track}_${loc.id}`] = { dataUrl: startPhoto, timestamp: "2026-12-28 10:00:00" };
+
+        const hasSnagInLoc = lIdx === 0;
+        insp.inspectionCycles.push({
+          cycleId: uid("cyc"),
+          locationId: loc.id,
+          locationName: loc.name,
+          revisionIndex: 0,
+          track,
+          startTimestamp: r0Start,
+          startGps: { lat: 17.4436, lng: 78.3773, accuracy: 12, distanceMeters: 18 },
+          startPhotoUrl: startPhoto,
+          endTimestamp: r0End,
+          endGps: { lat: 17.4436, lng: 78.3773, accuracy: 10, distanceMeters: 18 },
+          calculatedTatSeconds: 2700, // 45m
+          inspectorUserId: issuedBy,
+          status: hasSnagInLoc ? "ANOMALIES_SENT_TO_SITE" : "APPROVED"
+        });
+
+        if (hasSnagInLoc) {
+          insp.inspectionCycles.push({
+            cycleId: uid("cyc"),
+            locationId: loc.id,
+            locationName: loc.name,
+            revisionIndex: 1,
+            track,
+            startTimestamp: r1Start,
+            startGps: { lat: 17.4436, lng: 78.3773, accuracy: 11, distanceMeters: 16 },
+            startPhotoUrl: startPhoto,
+            endTimestamp: r1End,
+            endGps: { lat: 17.4436, lng: 78.3773, accuracy: 9, distanceMeters: 16 },
+            calculatedTatSeconds: 1800, // 30m
+            inspectorUserId: issuedBy,
+            status: "APPROVED"
+          });
+        }
+
         insp.locationStates[loc.id] = insp.locationStates[loc.id] || {};
         insp.locationStates[loc.id][track] = {
           status: "APPROVED",
-          gpsVerification: {
-            lat: 17.4436,
-            lng: 78.3773,
-            distanceMeters: 22,
-            withinGeofence: true,
-            timestamp: "2026-12-28 16:40:00",
-            mode: "SIMULATED"
-          },
-          submittedAt: "2026-12-28T16:41:00",
-          approvedAt: "2026-12-30T11:20:00"
+          activeRevisionIndex: hasSnagInLoc ? 1 : 0,
+          activeCycleId: null,
+          activeStartTimestamp: null,
+          gpsVerification: { lat: 17.4436, lng: 78.3773, distanceMeters: 16, withinGeofence: true, timestamp: "2026-12-30 11:30:00", mode: "SIMULATED" },
+          submittedAt: hasSnagInLoc ? r1End : r0End,
+          approvedAt: hasSnagInLoc ? r1End : r0End
         };
+
         loc.items.forEach((item) => {
           item.points.forEach((pt, pIdx) => {
             const key = getRespKey(track, pt.id);
             const isSampleSnag = (track === "civil" && lIdx === 0 && pIdx === 0) || (track === "mep" && lIdx === 0 && pIdx === 1);
             if (isSampleSnag) {
+              const anomPhoto = generateSimulatedPhoto(`${track.toUpperCase()} Snag #${pt.sno}`, `${loc.name}`, "17.4436, 78.3773");
+              const rectPhoto = generateSimulatedPhoto(`Rectified #${pt.sno}`, `${loc.name}`, "17.4436, 78.3773");
+              const qcComment = track === "civil" ? "Tile groove spacing uneven near sink." : "Grouting gap near plumbing outlet.";
               insp.responses[key] = {
                 value: "YES",
                 hadAnomaly: true,
                 issuedBy,
-                issueDate: "2026-12-28T10:20:00",
-                closureDate: "2026-12-30T11:20:00",
+                issueDate: r0Start,
+                closureDate: r1End,
                 revision: 1,
-                photos: [
-                  { dataUrl: generateSimulatedPhoto(`${track.toUpperCase()} Snag #${pt.sno}`, `${loc.name}`), timestamp: "2026-12-28 10:20:00" }
-                ],
-                comment: track === "civil" ? "Tile groove spacing uneven near sink." : "Grouting gap near plumbing outlet.",
+                photos: [{ dataUrl: anomPhoto, timestamp: "2026-12-28 10:20:00" }],
+                comment: qcComment,
                 siteRectificationStatus: "Rectification Done",
-                siteRectificationPhotos: [
-                  { dataUrl: generateSimulatedPhoto(`Rectified #${pt.sno}`, `${loc.name}`), timestamp: "2026-12-29 15:10:00" }
-                ],
+                siteRectificationPhotos: [{ dataUrl: rectPhoto, timestamp: "2026-12-29 15:10:00" }],
                 siteRectificationComment: "Re-grouted and cleaned uniformly.",
                 siteRectified: true,
                 qaStatus: "APPROVED",
-                qaReinspectNote: "Verified on site. Closed."
+                qaReinspectNote: "Verified on site. Closed.",
+                revisionHistory: [
+                  {
+                    revision: 0,
+                    startTimestamp: r0Start,
+                    endTimestamp: r0End,
+                    tatSeconds: 2700,
+                    status: "Rejected (NO)",
+                    inspector: issuedBy,
+                    comment: qcComment,
+                    photoDataUrl: anomPhoto
+                  },
+                  {
+                    revision: 1,
+                    startTimestamp: r1Start,
+                    endTimestamp: r1End,
+                    tatSeconds: 1800,
+                    status: "Closed (YES)",
+                    inspector: issuedBy,
+                    comment: "Re-grouted and cleaned uniformly. Verified on site.",
+                    photoDataUrl: rectPhoto
+                  }
+                ]
               };
             } else {
               insp.responses[key] = {
@@ -196,7 +301,8 @@
                 revision: 0,
                 photos: [],
                 comment: "",
-                qaStatus: "APPROVED"
+                qaStatus: "APPROVED",
+                revisionHistory: []
               };
             }
           });
@@ -206,7 +312,7 @@
 
     insp.qaHistory = [
       { action: "SITE_DECLARED_READY", by: "Site Representative", at: "2026-12-28 09:30:00", note: `Declared ${tower} - ${flatNo} ready for Civil & MEP QC.` },
-      { action: "APPROVED", by: "Civil & MEP QC", at: "2026-12-30 11:20:00", note: `All ${unitLocs.length} locations approved in both Civil & MEP tracks.` }
+      { action: "APPROVED", by: "Civil & MEP QC", at: "2026-12-30 11:30:00", note: `All ${unitLocs.length} locations approved in both Civil & MEP tracks.` }
     ];
     return insp;
   }
@@ -217,56 +323,13 @@
     return {
       activeRoleId: "site_rep",
       roles: [
-        {
-          id: "site_rep",
-          name: "Site Representative",
-          code: "SITE_REP",
-          description: "Declares & signs work completion to trigger parallel Civil + MEP QC, and rectifies anomalies (Done / Done Later).",
-          builtIn: true
-        },
-        {
-          id: "civil_qc",
-          name: "Civil QC Representative",
-          code: "CIVIL_QC",
-          description: "Parallel Civil inspection track: All YES or iterative Raise Concern, R0/R1/R2 re-inspection & approval.",
-          builtIn: true
-        },
-        {
-          id: "mep_qc",
-          name: "MEP QC Representative",
-          code: "MEP_QC",
-          description: "Parallel MEP inspection track (pressure tests, AC, electrical): All YES or Raise Concern, R0/R1/R2 re-inspection.",
-          builtIn: true
-        },
-        {
-          id: "tower_incharge",
-          name: "Tower-In-Charge",
-          code: "TOWER_INCHARGE",
-          description: "Tower-scoped visibility, streamlined tabular snag PDF, and Trade-Wise Excel export.",
-          assignedTowers: ["Tower A", "Tower B"],
-          builtIn: true
-        },
-        {
-          id: "quality_head",
-          name: "Quality Head",
-          code: "QUALITY_HEAD",
-          description: "Approves/rejects new room/area folders & checklist point additions requested by Site Admin.",
-          builtIn: true
-        },
-        {
-          id: "site_admin",
-          name: "Site Admin",
-          code: "SITE_ADMIN",
-          description: "Manages hierarchy, roles, tower-level GPS geofence (75m-500m), and requests room/checklist additions.",
-          builtIn: true
-        },
-        {
-          id: "dashboard",
-          name: "📊 QMS Dashboard",
-          code: "DASHBOARD",
-          description: "Operational & Monthly KPI Dashboard: Civil vs MEP pending, TAT, First-Time-Right efficiency.",
-          builtIn: true
-        }
+        { id: "site_rep", name: "Site Representative", code: "SITE_REP", description: "Declares & signs work completion, and rectifies anomalies.", builtIn: true },
+        { id: "civil_qc", name: "Civil QC Representative", code: "CIVIL_QC", description: "Geofenced Start Inspection + live photo, R0/R1/R2 TAT tracking.", builtIn: true },
+        { id: "mep_qc", name: "MEP QC Representative", code: "MEP_QC", description: "Parallel MEP inspection track with geofenced TAT tracking.", builtIn: true },
+        { id: "tower_incharge", name: "Tower-In-Charge", code: "TOWER_INCHARGE", description: "Tower-scoped visibility, multi-revision PDF & normalized Excel export.", assignedTowers: ["Tower A", "Tower B"], builtIn: true },
+        { id: "quality_head", name: "Quality Head", code: "QUALITY_HEAD", description: "Approves/rejects new room/area folders & checklist additions.", builtIn: true },
+        { id: "site_admin", name: "Site Admin", code: "SITE_ADMIN", description: "Manages hierarchy, roles, tower geofence (<=50m to 500m), and additions.", builtIn: true },
+        { id: "dashboard", name: "📊 QMS Dashboard", code: "DASHBOARD", description: "KPI Dashboard: Overall Civil/MEP/Final TAT & First-Time-Right R0 efficiency.", builtIn: true }
       ],
       projects: ["Auro Realty - Pearl", "Auro Realty - Kohinoor"],
       towers: ["Tower A", "Tower B", "Tower C"],
@@ -279,9 +342,9 @@
         "Floor 15": ["1501", "1502", "1503", "1504"]
       },
       towerGeofences: {
-        "Tower A": { lat: 17.4435, lng: 78.3772, radiusMeters: 250 },
-        "Tower B": { lat: 17.4442, lng: 78.3781, radiusMeters: 250 },
-        "Tower C": { lat: 17.4429, lng: 78.3765, radiusMeters: 250 }
+        "Tower A": { lat: 17.4435, lng: 78.3772, radiusMeters: 50 },
+        "Tower B": { lat: 17.4442, lng: 78.3781, radiusMeters: 50 },
+        "Tower C": { lat: 17.4429, lng: 78.3765, radiusMeters: 50 }
       },
       checklists,
       changeRequests: [],
@@ -297,9 +360,7 @@
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        return JSON.parse(raw);
-      }
+      if (raw) return JSON.parse(raw);
     } catch (e) {
       console.warn("Failed to parse saved state, resetting:", e);
     }
@@ -330,6 +391,8 @@
     getRespKey,
     isTrackApprovedForFlat,
     isFlatFullyApproved,
+    computeOverallTats,
+    formatDurationSec,
     haversineMeters,
     generateSimulatedPhoto,
     uid,
