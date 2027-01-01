@@ -8,6 +8,13 @@
 
   function pdfStr(str) {
     return String(str ?? "")
+      .replace(/→/g, "->")
+      .replace(/•/g, "-")
+      .replace(/°/g, " deg")
+      .replace(/²/g, "2")
+      .replace(/₹/g, "INR ")
+      .replace(/✓/g, "OK")
+      .replace(/✕/g, "X")
       .replace(/[^\x20-\x7E]/g, " ")
       .replace(/\\/g, "\\\\")
       .replace(/\(/g, "\\(")
@@ -90,7 +97,8 @@
     const images = [];
     const imageMap = new Map();
 
-    function registerImage(dataUrl) {
+    function registerImage(refOrUrl) {
+      const dataUrl = window.HandoverStore?.getPhoto ? window.HandoverStore.getPhoto(insp, refOrUrl) : refOrUrl;
       if (!dataUrl || !dataUrl.startsWith("data:image/jpeg")) return null;
       if (imageMap.has(dataUrl)) return imageMap.get(dataUrl);
       const bytes = dataUrlToBytes(dataUrl);
@@ -102,8 +110,9 @@
       return img;
     }
 
-    const pages = [];
+    const pages = []; // { ops: string, usedImages: Set }
     let curOps = [];
+    let curPageImages = new Set();
     let y = PAGE_H - MARGIN;
 
     function drawText(x, yPos, text, font = "F1", size = 7.2, rgb = [0.06, 0.09, 0.16]) {
@@ -119,6 +128,7 @@
     }
 
     function drawImage(img, x, yBottom, w, h) {
+      curPageImages.add(img);
       curOps.push(`q ${w.toFixed(1)} 0 0 ${h.toFixed(1)} ${x.toFixed(1)} ${yBottom.toFixed(1)} cm /${img.name} Do Q`);
     }
 
@@ -149,8 +159,9 @@
     }
 
     function newPage(withTableHeader = true) {
-      if (curOps.length > 0) pages.push(curOps.join("\n"));
+      if (curOps.length > 0) pages.push({ ops: curOps.join("\n"), usedImages: curPageImages });
       curOps = [];
+      curPageImages = new Set();
       y = PAGE_H - MARGIN;
       drawText(
         MARGIN,
@@ -214,7 +225,7 @@
                 inspector: h.inspector || r.issuedBy || trackCode,
                 status: h.status || "-",
                 comment: h.comment || "-",
-                defectText: `${pt.parameter || item.name}: ${pt.text}`,
+                defectText: `${pt.parameter || item.name}${pt.defectCategory ? " (" + pt.defectCategory + ")" : ""}: ${pt.text}`,
                 anomData,
                 rectData
               });
@@ -249,10 +260,9 @@
         const anomImg = rw.anomData ? registerImage(rw.anomData) : null;
         const rectImg = rw.rectData ? registerImage(rw.rectData) : null;
 
-        const cLines = [
-          ...wrapText(rw.comment, 34).slice(0, 3),
-          ...wrapText(rw.defectText, 34).slice(0, 2)
-        ];
+        const commentLines = wrapText(rw.comment, 34);
+        const defectLines = wrapText(rw.defectText, 34);
+        const cLines = [...commentLines, ...defectLines];
         const rowH = Math.max(anomImg || rectImg ? 54 : 34, cLines.length * 9 + 10);
         ensureSpace(rowH + 2, true);
 
@@ -300,7 +310,7 @@
 
         // 9. Comments & Defect
         cLines.forEach((ln, li) => {
-          const isComment = li < wrapText(rw.comment, 34).slice(0, 3).length;
+          const isComment = li < commentLines.length;
           drawText(x + 3, y - 11 - li * 9, ln, isComment ? "F2" : "F1", 6.8, isComment ? [0.06, 0.09, 0.16] : [0.35, 0.4, 0.48]);
         });
         x += cols[8].w;
@@ -328,7 +338,7 @@
     y -= 18;
     drawText(MARGIN, y, "Site Representative: Signed          Civil QC: Verified          MEP QC: Verified          Tower-In-Charge: Approved", "F2", 8.5);
 
-    if (curOps.length > 0) pages.push(curOps.join("\n"));
+    if (curOps.length > 0) pages.push({ ops: curOps.join("\n"), usedImages: curPageImages });
 
     const chunks = [];
     const offsets = [0];
@@ -351,7 +361,6 @@
     startObj(3); pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"); endObj();
     startObj(4); pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"); endObj();
 
-    const xobjDict = images.map((img) => `/${img.name} ${img.objId} 0 R`).join(" ");
     images.forEach((img) => {
       startObj(img.objId);
       pushStr(`<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.bytes.length} >>\nstream\n`);
@@ -360,13 +369,14 @@
       endObj();
     });
 
-    pages.forEach((streamStr, i) => {
+    pages.forEach((pg, i) => {
       const pId = firstPageId + i * 2;
       const cId = pId + 1;
-      const streamBytes = encoder.encode(streamStr);
+      const streamBytes = encoder.encode(pg.ops);
+      const pageXobjDict = Array.from(pg.usedImages).map((img) => `/${img.name} ${img.objId} 0 R`).join(" ");
 
       startObj(pId);
-      pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << ${xobjDict} >> >> /Contents ${cId} 0 R >>`);
+      pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << ${pageXobjDict} >> >> /Contents ${cId} 0 R >>`);
       endObj();
 
       startObj(cId);
