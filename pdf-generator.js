@@ -1,5 +1,6 @@
-// Pure-JS PDF 1.4 Binary Generator with embedded JPEG images (/DCTDecode)
-// Produces valid, multi-page PDF files that open in Edge, Chrome, Acrobat, etc.
+// Pure-JS PDF 1.4 Binary Generator (Landscape A4 Tabular Snag & Rectification Report)
+// Streamlined layout: excludes Audit Trail, Initial Room Verification Photos, and all non-snag "YES" items.
+// Shows only raised snags and their rectifications with embedded JPEG photos.
 
 (function () {
   const encoder = new TextEncoder();
@@ -13,6 +14,7 @@
   }
 
   function dataUrlToBytes(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== "string") return null;
     const idx = dataUrl.indexOf(",");
     if (idx === -1) return null;
     const bin = atob(dataUrl.slice(idx + 1));
@@ -57,13 +59,25 @@
     return lines.length ? lines : [""];
   }
 
-  function generateHandoverPdfBlob(insp, checklist, stats) {
-    // A4 Portrait: 595 x 842 pt
-    const PAGE_W = 595;
-    const PAGE_H = 842;
-    const MARGIN = 36;
+  function formatTat(issueIso, closeIso) {
+    if (!issueIso || !closeIso) return "-";
+    const d1 = new Date(issueIso);
+    const d2 = new Date(closeIso);
+    if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return "-";
+    const hrs = Math.max(0, Math.round((d2 - d1) / 3600000));
+    if (hrs < 24) return `${hrs}h`;
+    const days = (hrs / 24).toFixed(1);
+    return `${days}d`;
+  }
 
-    const images = []; // { name, bytes, width, height, objId }
+  function generateHandoverPdfBlob(insp, checklist) {
+    // Landscape A4: 842 x 595 pt
+    const PAGE_W = 842;
+    const PAGE_H = 595;
+    const MARGIN = 28;
+    const CONTENT_W = PAGE_W - MARGIN * 2; // 786 pt
+
+    const images = [];
     const imageMap = new Map();
 
     function registerImage(dataUrl) {
@@ -72,36 +86,17 @@
       const bytes = dataUrlToBytes(dataUrl);
       if (!bytes) return null;
       const dims = getJpegDimensions(bytes);
-      const img = {
-        name: `Im${images.length + 1}`,
-        bytes,
-        width: dims.width,
-        height: dims.height
-      };
+      const img = { name: `Im${images.length + 1}`, bytes, width: dims.width, height: dims.height };
       images.push(img);
       imageMap.set(dataUrl, img);
       return img;
     }
 
-    const pages = []; // array of content stream strings
+    const pages = [];
     let curOps = [];
     let y = PAGE_H - MARGIN;
 
-    function newPage() {
-      if (curOps.length > 0) pages.push(curOps.join("\n"));
-      curOps = [];
-      y = PAGE_H - MARGIN;
-      // Footer page number placeholder
-      curOps.push(`BT /F1 8 Tf 0.45 0.45 0.45 rg ${MARGIN} 20 Td (AURO REALTY PRIVATE LIMITED | Format No: AR/QA/CL/03/77 | Page ${pages.length + 1}) Tj ET`);
-    }
-
-    function ensureSpace(needed) {
-      if (y - needed < MARGIN + 20) {
-        newPage();
-      }
-    }
-
-    function drawText(x, yPos, text, font = "F1", size = 9, rgb = [0.06, 0.09, 0.16]) {
+    function drawText(x, yPos, text, font = "F1", size = 8.5, rgb = [0.06, 0.09, 0.16]) {
       curOps.push(`BT /${font} ${size} Tf ${rgb[0]} ${rgb[1]} ${rgb[2]} rg ${x.toFixed(1)} ${yPos.toFixed(1)} Td (${pdfStr(text)}) Tj ET`);
     }
 
@@ -117,170 +112,180 @@
       curOps.push(`q ${w.toFixed(1)} 0 0 ${h.toFixed(1)} ${x.toFixed(1)} ${yBottom.toFixed(1)} cm /${img.name} Do Q`);
     }
 
-    // Start Page 1
-    newPage();
+    // Column layout (total = 786 pt)
+    const cols = [
+      { label: "Location", w: 72 },
+      { label: "Parameter / Defect", w: 98 },
+      { label: "Defect Description & Comments", w: 186 },
+      { label: "Track / Issued By", w: 80 },
+      { label: "Rev / Status", w: 72 },
+      { label: "Dates & TAT", w: 86 },
+      { label: "Anomaly Photo", w: 96 },
+      { label: "Rectification Photo", w: 96 }
+    ];
 
-    // Header Banner
-    drawRect(MARGIN, y - 46, PAGE_W - MARGIN * 2, 46, [0.06, 0.09, 0.16], null);
-    drawText(MARGIN + 12, y - 20, "AURO REALTY PRIVATE LIMITED", "F2", 14, [1, 1, 1]);
-    drawText(MARGIN + 12, y - 36, "PRE DELIVERY SNAG INSPECTION CHECKLIST (Format: AR/QA/CL/03/77 | Rev: 00)", "F1", 9, [0.8, 0.85, 0.95]);
-    y -= 58;
-
-    // Metadata Box
-    drawRect(MARGIN, y - 64, PAGE_W - MARGIN * 2, 64, [0.97, 0.98, 0.99], [0.8, 0.84, 0.9]);
-    drawText(MARGIN + 10, y - 16, `Project: ${insp.project}   |   Tower: ${insp.tower}   |   Flat No: ${insp.flatNo}`, "F2", 10);
-    drawText(MARGIN + 10, y - 32, `Inspection Date: ${insp.date}   |   Status: ${insp.status}   |   Approved At: ${insp.approvedAt || "-"}`, "F1", 9);
-    drawText(MARGIN + 10, y - 48, `Summary: Total ${stats.total} pts | YES: ${stats.yes} | NO (Snags): ${stats.no} | N/A: ${stats.na} | GPS: ${insp.gpsVerification ? insp.gpsVerification.distanceMeters + "m Verified" : "N/A"}`, "F2", 9, [0.08, 0.4, 0.2]);
-    y -= 78;
-
-    // QA History Trail
-    if (insp.qaHistory && insp.qaHistory.length > 0) {
-      drawText(MARGIN, y, "Workflow & QA Audit Trail:", "F2", 10);
-      y -= 14;
-      insp.qaHistory.forEach((h) => {
-        ensureSpace(14);
-        drawText(MARGIN + 8, y, `- [${h.at}] ${h.action} by ${h.by}: ${h.note}`, "F1", 8, [0.25, 0.3, 0.38]);
-        y -= 12;
+    function drawTableHeader() {
+      const hdrH = 20;
+      drawRect(MARGIN, y - hdrH, CONTENT_W, hdrH, [0.12, 0.25, 0.55], [0.12, 0.25, 0.55]);
+      let x = MARGIN;
+      cols.forEach((c) => {
+        drawText(x + 4, y - 13, c.label, "F2", 8, [1, 1, 1]);
+        x += c.w;
       });
-      y -= 8;
+      y -= hdrH;
     }
 
-    // Location Mandatory Photos Section
-    drawText(MARGIN, y, "1. Verified Location Live Photos", "F2", 11);
-    y -= 14;
-    let col = 0;
-    checklist.forEach((loc) => {
-      const lp = insp.locationPhotos?.[loc.id];
-      if (!lp) return;
-      const img = registerImage(lp.dataUrl);
-      if (!img) return;
-      if (col === 0) ensureSpace(95);
-      const x = MARGIN + col * 176;
-      drawImage(img, x, y - 70, 164, 70);
-      drawText(x, y - 82, `${loc.name} (${lp.timestamp})`.slice(0, 34), "F1", 7);
-      col++;
-      if (col === 3) {
-        col = 0;
-        y -= 96;
+    function newPage(withTableHeader = true) {
+      if (curOps.length > 0) pages.push(curOps.join("\n"));
+      curOps = [];
+      y = PAGE_H - MARGIN;
+      drawText(MARGIN, 14, `AURO REALTY PRIVATE LIMITED | Handover Snag Report (Format: AR/QA/CL/03/77) | ${insp.project} | ${insp.tower} - ${insp.floor} - Flat ${insp.flatNo} | Page ${pages.length + 1}`, "F1", 7.5, [0.45, 0.45, 0.45]);
+      if (withTableHeader) {
+        drawTableHeader();
       }
-    });
-    if (col !== 0) y -= 96;
-    y -= 10;
+    }
 
-    // Snag & Rectification Photo Evidence Section (all NO / Returned / Rectified points with photos)
-    const snagPoints = [];
-    checklist.forEach((loc) => {
-      loc.items.forEach((item) => {
-        item.points.forEach((pt) => {
-          const r = insp.responses?.[pt.id];
-          if (r && ((r.photos && r.photos.length > 0) || r.siteRectificationPhotos?.length > 0 || r.qaPhoto || r.value === "NO" || r.siteRectified)) {
-            snagPoints.push({ loc, item, pt, r });
-          }
+    function ensureSpace(needed, withTableHeader = true) {
+      if (y - needed < MARGIN + 18) {
+        newPage(withTableHeader);
+      }
+    }
+
+    // Collect ONLY raised snags (NO / N/A / Rectified) across Civil & MEP
+    const snagRows = [];
+    ["civil", "mep"].forEach((track) => {
+      const trackLabel = track === "civil" ? "Civil QC" : "MEP QC";
+      (checklist || []).forEach((loc) => {
+        (loc.items || []).forEach((item) => {
+          (item.points || []).forEach((pt) => {
+            const key = `${track}_${pt.id}`;
+            const r = insp.responses?.[key];
+            if (!r) return;
+            const isSnag = r.hadAnomaly || r.value === "NO" || r.value === "NA" || r.siteRectified || (r.photos && r.photos.length > 0);
+            if (!isSnag) return;
+            snagRows.push({ trackLabel, loc, item, pt, r });
+          });
         });
       });
     });
 
-    if (snagPoints.length > 0) {
-      ensureSpace(30);
-      drawText(MARGIN, y, `2. Snag, Anomaly & Rectification Photo Evidence (${snagPoints.length} Points)`, "F2", 11, [0.7, 0.1, 0.1]);
-      y -= 16;
+    // Page 1 Header
+    newPage(false);
+    drawRect(MARGIN, y - 38, CONTENT_W, 38, [0.06, 0.09, 0.16], null);
+    drawText(MARGIN + 10, y - 16, "AURO REALTY PRIVATE LIMITED — STREAMLINED SNAG & RECTIFICATION REPORT", "F2", 12, [1, 1, 1]);
+    drawText(
+      MARGIN + 10,
+      y - 30,
+      `Project: ${insp.project}  |  Unit: ${insp.unitType}  |  Tower: ${insp.tower}  |  Floor: ${insp.floor}  |  Flat: ${insp.flatNo}  |  Total Snags/Concerns: ${snagRows.length}`,
+      "F1",
+      8.5,
+      [0.85, 0.9, 0.98]
+    );
+    y -= 46;
 
-      snagPoints.forEach(({ loc, item, pt, r }) => {
-        const qaAnomalyPhoto = r.photos?.[0] ? registerImage(r.photos[0].dataUrl) : null;
-        const siteRectPhoto = r.siteRectificationPhotos?.[0]
-          ? registerImage(r.siteRectificationPhotos[0].dataUrl)
-          : r.qaPhoto
-          ? registerImage(r.qaPhoto.dataUrl)
-          : null;
-        const hasImg = Boolean(qaAnomalyPhoto || siteRectPhoto);
-        const blockH = hasImg ? 96 : 46;
-        ensureSpace(blockH + 8);
+    if (snagRows.length === 0) {
+      drawRect(MARGIN, y - 36, CONTENT_W, 36, [0.94, 0.99, 0.95], [0.5, 0.85, 0.6]);
+      drawText(MARGIN + 12, y - 22, "Zero snags raised. All checkpoints cleared on First-Time-Right (R0) across Civil QC and MEP QC.", "F2", 10, [0.08, 0.45, 0.2]);
+      y -= 46;
+    } else {
+      drawTableHeader();
+      snagRows.forEach(({ trackLabel, loc, item, pt, r }, idx) => {
+        const anomImg = r.photos?.[0] ? registerImage(r.photos[0].dataUrl) : null;
+        const rectImg = r.siteRectificationPhotos?.[0] ? registerImage(r.siteRectificationPhotos[0].dataUrl) : null;
 
-        drawRect(MARGIN, y - blockH, PAGE_W - MARGIN * 2, blockH, [0.99, 0.98, 0.98], [0.88, 0.8, 0.8]);
-        const paramTxt = pt.parameter || item.name;
-        const defectTxt = pt.defectCategory ? ` | Defect: ${pt.defectCategory}` : "";
-        drawText(MARGIN + 8, y - 13, `#${pt.sno} [${loc.name} | Param: ${paramTxt}${defectTxt}]  Final: ${r.value}`, "F2", 8.2);
-        const ptLines = wrapText(pt.text, 95);
-        drawText(MARGIN + 8, y - 25, ptLines[0], "F1", 8);
-        drawText(MARGIN + 8, y - 36, `QA Anomaly: ${r.comment || "-"} | Site Rectification: ${r.siteRectificationComment || r.qaComment || "-"}`.slice(0, 108), "F1", 7.5, [0.3, 0.3, 0.35]);
+        const descLines = [
+          ...wrapText(`#${pt.sno} ${pt.text}`, 38),
+          ...wrapText(`QC: ${r.comment || "-"}`, 38),
+          ...(r.siteRectificationComment ? wrapText(`Site (${r.siteRectificationStatus || "Done"}): ${r.siteRectificationComment}`, 38) : [])
+        ].slice(0, 6);
 
-        if (qaAnomalyPhoto) {
-          drawImage(qaAnomalyPhoto, MARGIN + 8, y - 88, 72, 42);
-          drawText(MARGIN + 84, y - 66, "QA Anomaly Photo", "F1", 7, [0.7, 0.1, 0.1]);
+        const rowH = Math.max(anomImg || rectImg ? 54 : 32, descLines.length * 9.5 + 10);
+        ensureSpace(rowH + 2, true);
+
+        const bg = idx % 2 === 0 ? [1, 1, 1] : [0.98, 0.985, 0.995];
+        drawRect(MARGIN, y - rowH, CONTENT_W, rowH, bg, [0.82, 0.85, 0.9]);
+
+        let x = MARGIN;
+        // 1. Location
+        wrapText(loc.name, 13).slice(0, 3).forEach((ln, li) => drawText(x + 4, y - 12 - li * 10, ln, "F2", 7.8));
+        x += cols[0].w;
+
+        // 2. Parameter / Defect
+        drawText(x + 4, y - 12, (pt.parameter || item.name).slice(0, 18), "F2", 7.5, [0.12, 0.25, 0.55]);
+        wrapText(pt.defectCategory || "", 18).slice(0, 2).forEach((ln, li) => drawText(x + 4, y - 22 - li * 9, ln, "F1", 7.2, [0.45, 0.25, 0.05]));
+        x += cols[1].w;
+
+        // 3. Description & Comments
+        descLines.forEach((ln, li) => drawText(x + 4, y - 11 - li * 9.5, ln, li === 0 ? "F2" : "F1", 7.3));
+        x += cols[2].w;
+
+        // 4. Track / Issued By
+        drawText(x + 4, y - 12, trackLabel, "F2", 7.8);
+        drawText(x + 4, y - 23, (r.issuedBy || trackLabel).slice(0, 16), "F1", 7);
+        x += cols[3].w;
+
+        // 5. Rev / Status
+        const revStr = `R${r.revision || 0}`;
+        const stStr = r.value === "YES" ? "Closed (YES)" : r.value === "NA" ? "Closed (N/A)" : r.qaStatus === "NOT_COMPLIED" ? "Not Complied" : "Open (NO)";
+        const stColor = r.value === "YES" || r.value === "NA" ? [0.08, 0.5, 0.2] : [0.75, 0.1, 0.1];
+        drawText(x + 4, y - 12, revStr, "F2", 8);
+        drawText(x + 4, y - 23, stStr, "F2", 7.3, stColor);
+        if (r.siteRectificationStatus === "Rectification Done Later") {
+          drawText(x + 4, y - 34, "Done Later", "F1", 6.8, [0.7, 0.4, 0.05]);
         }
-        if (siteRectPhoto) {
-          drawImage(siteRectPhoto, MARGIN + 260, y - 88, 72, 42);
-          drawText(MARGIN + 336, y - 66, "Site Rectification Photo", "F1", 7, [0.08, 0.5, 0.2]);
+        x += cols[4].w;
+
+        // 6. Dates & TAT
+        const iDate = r.issueDate ? r.issueDate.slice(0, 10) : "-";
+        const cDate = r.closureDate ? r.closureDate.slice(0, 10) : "-";
+        const tat = formatTat(r.issueDate, r.closureDate);
+        drawText(x + 4, y - 12, `R0: ${iDate}`, "F1", 7);
+        drawText(x + 4, y - 22, `Cls: ${cDate}`, "F1", 7);
+        drawText(x + 4, y - 32, `TAT: ${tat}`, "F2", 7.2);
+        x += cols[5].w;
+
+        // 7. Anomaly Photo
+        if (anomImg) {
+          drawImage(anomImg, x + 6, y - rowH + 4, 84, rowH - 8);
+        } else {
+          drawText(x + 28, y - 26, "No Photo", "F1", 7, [0.55, 0.55, 0.6]);
+        }
+        x += cols[6].w;
+
+        // 8. Rectification Photo
+        if (rectImg) {
+          drawImage(rectImg, x + 6, y - rowH + 4, 84, rowH - 8);
+        } else {
+          drawText(x + 18, y - 26, r.siteRectificationStatus === "Rectification Done Later" ? "Deferred" : "No Photo", "F1", 7, [0.55, 0.55, 0.6]);
         }
 
-        y -= blockH + 6;
+        // Column vertical dividers
+        let vx = MARGIN;
+        cols.forEach((c) => {
+          vx += c.w;
+          curOps.push(`q 0.85 0.88 0.92 RG 0.4 w ${vx.toFixed(1)} ${(y - rowH).toFixed(1)} m ${vx.toFixed(1)} ${y.toFixed(1)} l S Q`);
+        });
+
+        y -= rowH;
       });
     }
 
-    // Complete 925-Point Checklist Summary Table
-    newPage();
-    drawText(MARGIN, y, "3. Complete Pre-Delivery Snag Inspection Checklist (All Checkpoints)", "F2", 11);
-    y -= 16;
-
-    checklist.forEach((loc) => {
-      ensureSpace(24);
-      drawRect(MARGIN, y - 16, PAGE_W - MARGIN * 2, 16, [0.89, 0.91, 0.94], null);
-      drawText(MARGIN + 6, y - 12, loc.name, "F2", 9);
-      y -= 20;
-
-      loc.items.forEach((item) => {
-        ensureSpace(16);
-        drawText(MARGIN + 4, y - 10, `Item: ${item.name}`, "F2", 8.5, [0.12, 0.25, 0.55]);
-        y -= 14;
-
-        item.points.forEach((pt) => {
-          const r = insp.responses?.[pt.id] || {};
-          const lines = wrapText(`#${pt.sno} ${pt.text}`, 76);
-          const rowH = Math.max(12, lines.length * 10);
-          ensureSpace(rowH + 2);
-          lines.forEach((ln, idx) => {
-            drawText(MARGIN + 10, y - 9 - idx * 10, ln, "F1", 7.8);
-          });
-          const valColor = r.value === "NO" ? [0.75, 0.1, 0.1] : r.value === "YES" ? [0.08, 0.5, 0.2] : [0.4, 0.4, 0.45];
-          drawText(PAGE_W - MARGIN - 45, y - 9, `${r.value || "-"}`, "F2", 7.8, valColor);
-          y -= rowH + 2;
-        });
-        y -= 4;
-      });
-    });
-
-    // Sign-off Block
-    ensureSpace(50);
-    y -= 16;
-    drawText(MARGIN, y, "Handing over Engineer: Verified          Finishing Incharge: Verified          QA/QC Engineer: Approved", "F2", 9);
+    ensureSpace(34, false);
+    y -= 18;
+    drawText(MARGIN, y, "Site Representative: Signed          Civil QC: Verified          MEP QC: Verified          Tower-In-Charge: Approved", "F2", 8.5);
 
     if (curOps.length > 0) pages.push(curOps.join("\n"));
 
     // Assemble PDF Binary Objects
-    // 1: Catalog, 2: Pages, 3: Font F1, 4: Font F2, 5..(5+images.length-1): Images, then Page & Content pairs
     const chunks = [];
-    const offsets = [0]; // 1-indexed
+    const offsets = [0];
     let byteLen = 0;
 
-    function pushBytes(u8) {
-      chunks.push(u8);
-      byteLen += u8.length;
-    }
+    function pushBytes(u8) { chunks.push(u8); byteLen += u8.length; }
+    function pushStr(s) { pushBytes(encoder.encode(s)); }
+    function startObj(id) { offsets[id] = byteLen; pushStr(`${id} 0 obj\n`); }
+    function endObj() { pushStr("\nendobj\n"); }
 
-    function pushStr(s) {
-      pushBytes(encoder.encode(s));
-    }
-
-    function startObj(id) {
-      offsets[id] = byteLen;
-      pushStr(`${id} 0 obj\n`);
-    }
-
-    function endObj() {
-      pushStr("\nendobj\n");
-    }
-
-    // Header
     pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
 
     const firstImgId = 5;
@@ -288,27 +293,11 @@
     const firstPageId = firstImgId + images.length;
     const pageIds = pages.map((_, i) => firstPageId + i * 2);
 
-    // 1: Catalog
-    startObj(1);
-    pushStr("<< /Type /Catalog /Pages 2 0 R >>");
-    endObj();
+    startObj(1); pushStr("<< /Type /Catalog /Pages 2 0 R >>"); endObj();
+    startObj(2); pushStr(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`); endObj();
+    startObj(3); pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"); endObj();
+    startObj(4); pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"); endObj();
 
-    // 2: Pages
-    startObj(2);
-    pushStr(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`);
-    endObj();
-
-    // 3: Helvetica
-    startObj(3);
-    pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    endObj();
-
-    // 4: Helvetica-Bold
-    startObj(4);
-    pushStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
-    endObj();
-
-    // Image XObjects
     const xobjDict = images.map((img) => `/${img.name} ${img.objId} 0 R`).join(" ");
     images.forEach((img) => {
       startObj(img.objId);
@@ -318,7 +307,6 @@
       endObj();
     });
 
-    // Pages + Content Streams
     pages.forEach((streamStr, i) => {
       const pId = firstPageId + i * 2;
       const cId = pId + 1;
